@@ -130,6 +130,30 @@ impl Codec for ClaudeCodec {
             conv.updated_at = ts.clone().or(conv.updated_at);
 
             let bodies = match ty {
+                "user"
+                    if line
+                        .get("isCompactSummary")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false) =>
+                {
+                    // Compaction writes the model's summary into a
+                    // user-shaped line flagged `isCompactSummary`; it is
+                    // harness state, not a human turn.
+                    let text = message_bodies(&line, true)
+                        .iter()
+                        .filter_map(|body| match body {
+                            Body::User { text, .. }
+                            | Body::Assistant { text, .. }
+                            | Body::Reasoning { text } => Some(text.clone()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    vec![Body::System {
+                        subtype: "compact-summary".into(),
+                        text,
+                    }]
+                }
                 "user" => message_bodies(&line, true),
                 "assistant" => message_bodies(&line, false),
                 "system" => vec![Body::System {
@@ -241,65 +265,102 @@ impl Codec for ClaudeCodec {
         let now = acop::util::now_rfc3339();
         let mut lines = Vec::with_capacity(kept.len());
         let mut last_uuid: Option<String> = None;
-        for rec in kept {
-            let ts = rec.ts.clone().unwrap_or_else(|| now.clone());
-            let uuid = uuid::Uuid::new_v4().to_string();
-            let parent = last_uuid.clone();
-            let line = match &rec.body {
-                Body::User {
-                    text, attachments, ..
-                } => {
-                    let mut content = vec![json!({"type": "text", "text": text})];
-                    for att in attachments {
-                        content.push(att.data.clone());
+        let mut used_ids = std::collections::BTreeSet::new();
+        let mut index = 0;
+        while index < kept.len() {
+            let rec = kept[index];
+            // Decode fans one native line's content array into several
+            // records that share the line's `uuid`/`parentUuid`. Fold
+            // that contiguous run back into one line so a branch node
+            // keeps its original identity; hand-authored records carry
+            // no identity and stay one line per record.
+            let mut group = vec![rec];
+            if const_identity_group(rec) {
+                while index + group.len() < kept.len() {
+                    let next = kept[index + group.len()];
+                    if next.id == rec.id && next.parent == rec.parent {
+                        group.push(next);
+                    } else {
+                        break;
                     }
-                    envelope(
-                        "user",
-                        &uuid,
-                        &parent,
-                        conv,
-                        &ts,
-                        json!({"role": "user", "content": content}),
-                    )
                 }
-                Body::Assistant { text, model } => envelope(
-                    "assistant",
+            }
+            let role_mixed = group.iter().any(|r| is_user_side(&r.body))
+                && group.iter().any(|r| is_assistant_side(&r.body));
+            if role_mixed && group.len() > 1 {
+                group.truncate(1);
+            }
+
+            let explicit_identity = rec.id.is_some() || rec.parent.is_some();
+            let uuid = match rec.id.clone() {
+                Some(id) if used_ids.insert(id.clone()) => id,
+                _ => uuid::Uuid::new_v4().to_string(),
+            };
+            let parent = if explicit_identity {
+                rec.parent.clone()
+            } else {
+                last_uuid.clone()
+            };
+            let ts = rec.ts.clone().unwrap_or_else(|| now.clone());
+
+            let line = if group.iter().all(|r| is_user_side(&r.body)) {
+                let mut content = Vec::new();
+                for record in &group {
+                    match &record.body {
+                        Body::User {
+                            text, attachments, ..
+                        } => {
+                            content.push(json!({"type": "text", "text": text}));
+                            for att in attachments {
+                                content.push(att.data.clone());
+                            }
+                        }
+                        Body::ToolResult {
+                            call_id,
+                            content: result,
+                            is_error,
+                            ..
+                        } => content.push(json!({
+                            "type": "tool_result",
+                            "tool_use_id": call_id,
+                            "content": result,
+                            "is_error": is_error,
+                        })),
+                        _ => {}
+                    }
+                }
+                envelope(
+                    "user",
                     &uuid,
                     &parent,
                     conv,
                     &ts,
-                    json!({
-                        "role": "assistant",
-                        "model": model.clone().unwrap_or_else(|| "unknown".into()),
-                        "content": [{"type": "text", "text": text}],
-                    }),
-                ),
-                Body::Reasoning { text } => envelope(
-                    "assistant",
-                    &uuid,
-                    &parent,
-                    conv,
-                    &ts,
-                    json!({
-                        "role": "assistant",
-                        "model": "unknown",
-                        "content": [{"type": "thinking", "thinking": text}],
-                    }),
-                ),
-                Body::ToolCall {
-                    call_id,
-                    name,
-                    args,
-                } => envelope(
-                    "assistant",
-                    &uuid,
-                    &parent,
-                    conv,
-                    &ts,
-                    json!({
-                        "role": "assistant",
-                        "model": "unknown",
-                        "content": [{
+                    json!({"role": "user", "content": content}),
+                )
+            } else if group.iter().all(|r| is_assistant_side(&r.body)) {
+                let model = group
+                    .iter()
+                    .find_map(|record| match &record.body {
+                        Body::Assistant {
+                            model: Some(model), ..
+                        } => Some(model.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| "unknown".into());
+                let mut content = Vec::new();
+                for record in &group {
+                    match &record.body {
+                        Body::Assistant { text, .. } => {
+                            content.push(json!({"type": "text", "text": text}));
+                        }
+                        Body::Reasoning { text } => {
+                            content.push(json!({"type": "thinking", "thinking": text}));
+                        }
+                        Body::ToolCall {
+                            call_id,
+                            name,
+                            args,
+                        } => content.push(json!({
                             "type": "tool_use",
                             "id": call_id.clone().unwrap_or_else(|| format!(
                                 "toolu_{}",
@@ -307,42 +368,48 @@ impl Codec for ClaudeCodec {
                             )),
                             "name": name,
                             "input": args,
-                        }],
-                    }),
-                ),
-                Body::ToolResult {
-                    call_id,
-                    content,
-                    is_error,
-                    ..
-                } => envelope(
-                    "user",
+                        })),
+                        _ => {}
+                    }
+                }
+                envelope(
+                    "assistant",
                     &uuid,
                     &parent,
                     conv,
                     &ts,
-                    json!({
-                        "role": "user",
-                        "content": [{
-                            "type": "tool_result",
-                            "tool_use_id": call_id,
-                            "content": content,
-                            "is_error": is_error,
-                        }],
+                    json!({"role": "assistant", "model": model, "content": content}),
+                )
+            } else {
+                match &rec.body {
+                    Body::System { subtype, text } if subtype == "compact-summary" => json!({
+                        "type": "user",
+                        "uuid": uuid,
+                        "parentUuid": parent,
+                        "sessionId": conv.session_id,
+                        "timestamp": ts,
+                        "isCompactSummary": true,
+                        "message": {"role": "user", "content": [{"type": "text", "text": text}]},
                     }),
-                ),
-                Body::System { subtype, text } => json!({
-                    "type": "system",
-                    "subtype": subtype,
-                    "content": text,
-                    "uuid": uuid,
-                    "sessionId": conv.session_id,
-                    "timestamp": ts,
-                }),
-                Body::Meta { .. } => continue, // filtered by projection already
+                    Body::System { subtype, text } => json!({
+                        "type": "system",
+                        "subtype": subtype,
+                        "content": text,
+                        "uuid": uuid,
+                        "parentUuid": parent,
+                        "sessionId": conv.session_id,
+                        "timestamp": ts,
+                    }),
+                    // A meta record is filtered by projection already.
+                    _ => {
+                        index += 1;
+                        continue;
+                    }
+                }
             };
             last_uuid = Some(uuid);
             lines.push(line.to_string());
+            index += group.len();
         }
         Ok(Encoded { lines, projection })
     }
@@ -422,6 +489,23 @@ fn project_slug(cwd: &str) -> Option<String> {
         cwd.chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
             .collect(),
+    )
+}
+
+/// Records whose source line carries a node identity can fold with
+/// siblings that share it; system/meta lines never fan out.
+fn const_identity_group(rec: &Record) -> bool {
+    rec.id.is_some() && !matches!(rec.body, Body::Meta { .. } | Body::System { .. })
+}
+
+fn is_user_side(body: &Body) -> bool {
+    matches!(body, Body::User { .. } | Body::ToolResult { .. })
+}
+
+fn is_assistant_side(body: &Body) -> bool {
+    matches!(
+        body,
+        Body::Assistant { .. } | Body::Reasoning { .. } | Body::ToolCall { .. }
     )
 }
 
@@ -687,7 +771,9 @@ mod tests {
         let encoded = CODEC.encode(&decoded.conversation).unwrap();
 
         // Meta is unsupported: dropped from the wire, reported honestly.
-        assert_eq!(encoded.lines.len(), 6);
+        // The fan-out line folds back into one assistant line, so
+        // thinking+text+tool_use stay one node.
+        assert_eq!(encoded.lines.len(), 4);
         assert_eq!(encoded.projection.dropped.len(), 1);
         assert_eq!(encoded.projection.dropped[0].1, RecordKind::Meta);
 
@@ -706,13 +792,71 @@ mod tests {
             ]
         );
 
-        // Encoded lines chain fresh uuids through parentUuid.
+        // Original uuid/parentUuid identities survive the round trip.
         let first: Value = serde_json::from_str(&encoded.lines[0]).unwrap();
         let second: Value = serde_json::from_str(&encoded.lines[1]).unwrap();
+        let third: Value = serde_json::from_str(&encoded.lines[2]).unwrap();
         assert_eq!(first["type"], "user");
+        assert_eq!(first["uuid"], "u1");
         assert_eq!(first["parentUuid"], Value::Null);
-        assert_eq!(second["parentUuid"], first["uuid"]);
         assert_eq!(second["type"], "assistant");
+        assert_eq!(second["uuid"], "a1");
+        assert_eq!(second["parentUuid"], "u1");
+        assert_eq!(second["message"]["content"].as_array().unwrap().len(), 3);
+        assert_eq!(third["uuid"], "u2");
+        assert_eq!(third["parentUuid"], "a1");
+
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_file(&back_path).ok();
+    }
+
+    #[test]
+    fn encode_preserves_branch_nodes_and_compaction_summary() {
+        let transcript = concat!(
+            r#"{"type":"user","uuid":"u1","parentUuid":null,"sessionId":"sess-branch","timestamp":"2026-01-01T10:00:00Z","cwd":"/synthetic/proj","message":{"role":"user","content":[{"type":"text","text":"root question"}]}}"#,
+            "\n",
+            r#"{"type":"assistant","uuid":"a1","parentUuid":"u1","sessionId":"sess-branch","timestamp":"2026-01-01T10:00:01Z","message":{"role":"assistant","model":"synthetic-model","content":[{"type":"thinking","thinking":"chain of thought"},{"type":"text","text":"first branch answer"}]}}"#,
+            "\n",
+            r#"{"type":"user","uuid":"u2","parentUuid":"u1","sessionId":"sess-branch","timestamp":"2026-01-01T10:00:02Z","isCompactSummary":true,"message":{"role":"user","content":[{"type":"text","text":"compressed summary"}]}}"#,
+            "\n",
+            r#"{"type":"system","subtype":"compact_boundary","uuid":"s1","parentUuid":"u2","sessionId":"sess-branch","timestamp":"2026-01-01T10:00:03Z","content":"compaction boundary"}"#,
+            "\n",
+            r#"{"type":"assistant","uuid":"a2","parentUuid":"u1","sessionId":"sess-branch","timestamp":"2026-01-01T10:00:04Z","message":{"role":"assistant","model":"synthetic-model","content":[{"type":"text","text":"second branch answer"}]}}"#,
+            "\n"
+        );
+        let path = write_temp("branch-src.jsonl", transcript);
+        let decoded = CODEC.decode(&path).unwrap();
+        let encoded = CODEC.encode(&decoded.conversation).unwrap();
+        assert!(encoded.projection.dropped.is_empty());
+
+        let lines: Vec<Value> = encoded
+            .lines
+            .iter()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 5);
+        for (line, (uuid, parent)) in lines.iter().zip([
+            ("u1", Value::Null),
+            ("a1", Value::String("u1".into())),
+            ("u2", Value::String("u1".into())),
+            ("s1", Value::String("u2".into())),
+            ("a2", Value::String("u1".into())),
+        ]) {
+            assert_eq!(line["uuid"], uuid);
+            assert_eq!(line["parentUuid"], parent);
+        }
+        assert_eq!(lines[2]["isCompactSummary"], true);
+        assert_eq!(lines[3]["subtype"], "compact_boundary");
+
+        let back_path = write_temp("branch-back.jsonl", &encoded.lines.join("\n"));
+        let back = CODEC.decode(&back_path).unwrap().conversation;
+        let text: Vec<String> = back.records.iter().map(|record| record.text()).collect();
+        assert!(text.iter().any(|text| text.contains("compressed summary")));
+        assert!(text.iter().any(|text| text == "chain of thought"));
+        assert!(back.records.iter().any(|record| matches!(
+            &record.body,
+            Body::System { subtype, .. } if subtype == "compact_boundary"
+        )));
 
         std::fs::remove_file(&path).ok();
         std::fs::remove_file(&back_path).ok();

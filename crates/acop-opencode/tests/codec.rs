@@ -1,5 +1,29 @@
-use acop::model::{Conversation, RecordKind};
+use acop::model::{Body, Conversation, RecordKind};
 use std::path::PathBuf;
+
+/// Restores an environment variable on drop so one test's relocation
+/// never leaks into a sibling running in the same process.
+struct EnvGuard {
+    key: &'static str,
+    saved: Option<std::ffi::OsString>,
+}
+
+impl EnvGuard {
+    fn take(key: &'static str) -> Self {
+        let saved = std::env::var_os(key);
+        std::env::remove_var(key);
+        Self { key, saved }
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        match &self.saved {
+            Some(value) => std::env::set_var(self.key, value),
+            None => std::env::remove_var(self.key),
+        }
+    }
+}
 
 const OC_ID: &str = "12345678-1234-1234-1234-123456789abc";
 
@@ -134,9 +158,9 @@ fn xdg_data_root_resolves_through_the_environment() {
         .into_iter()
         .find(|root| root.path == "{xdg_data}/opencode")
         .expect("the card declares the xdg data-store root");
+    let _xdg = EnvGuard::take("XDG_DATA_HOME");
     std::env::set_var("XDG_DATA_HOME", dir.path());
     let expanded = codec.expand_root(&root, dir.path());
-    std::env::remove_var("XDG_DATA_HOME");
     assert_eq!(expanded, dir.path().join("opencode"));
 }
 
@@ -183,14 +207,216 @@ fn sqlite_file_enumerates_session_keys() {
     let connection = rusqlite::Connection::open(&db).unwrap();
     connection
         .execute_batch(
-            "CREATE TABLE history (key TEXT, value TEXT);
-             INSERT INTO history VALUES ('conv-1', '{\"role\":\"user\",\"text\":\"hi\"}');
-             INSERT INTO history VALUES ('conv-1', '{\"role\":\"assistant\",\"text\":\"hello\"}');",
+            r##"CREATE TABLE session (
+                 id TEXT PRIMARY KEY, parent_id TEXT, title TEXT, directory TEXT,
+                 time_created INTEGER, time_updated INTEGER
+             );
+             CREATE TABLE message (
+                 id TEXT PRIMARY KEY, session_id TEXT,
+                 time_created INTEGER, time_updated INTEGER, data TEXT
+             );
+             CREATE TABLE part (
+                 id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT,
+                 time_created INTEGER, time_updated INTEGER, data TEXT
+             );
+             INSERT INTO session VALUES ('ses_root', NULL, 'Root', '/work', 1, 10);
+             INSERT INTO session VALUES ('ses_child', 'ses_root', 'Child', '/work', 2, 9);
+             INSERT INTO message VALUES ('msg_root', 'ses_root', 1, 1,
+                 '{"role":"user","time":{"created":500}}');
+             INSERT INTO message VALUES ('msg_u', 'ses_child', 1, 1,
+                 '{"role":"user","time":{"created":1000}}');
+             INSERT INTO message VALUES ('msg_a', 'ses_child', 2, 2,
+                 '{"role":"assistant","parentID":"msg_u","modelID":"m-1","time":{"created":2000},"tokens":{"input":10,"output":5}}');"##,
         )
         .unwrap();
     let sessions = acop_opencode::codec().sessions_in_file(&db).unwrap();
     assert!(!sessions.is_empty());
     assert!(sessions.iter().all(|s| s.key.is_some() && s.path == db));
+}
+
+/// The current OpenCode store is one SQLite database with the
+/// `session`/`message`/`part` schema; this fixture mirrors the columns
+/// and part shapes the local store writes (synthetic content only).
+fn openagent_db(dir: &std::path::Path) -> PathBuf {
+    let db = dir.join("opencode.db");
+    let connection = rusqlite::Connection::open(&db).unwrap();
+    connection
+        .execute_batch(
+            r##"CREATE TABLE session (
+                 id TEXT PRIMARY KEY, parent_id TEXT, title TEXT, directory TEXT,
+                 time_created INTEGER, time_updated INTEGER
+             );
+             CREATE TABLE message (
+                 id TEXT PRIMARY KEY, session_id TEXT,
+                 time_created INTEGER, time_updated INTEGER, data TEXT
+             );
+             CREATE TABLE part (
+                 id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT,
+                 time_created INTEGER, time_updated INTEGER, data TEXT
+             );
+             INSERT INTO session VALUES ('ses_root', NULL, 'Root', '/work', 1, 10);
+             INSERT INTO session VALUES ('ses_child', 'ses_root', 'Child', '/work', 2, 9);
+             INSERT INTO message VALUES ('msg_root', 'ses_root', 1, 1,
+                 '{"role":"user","time":{"created":500}}');
+             INSERT INTO message VALUES ('msg_u', 'ses_child', 1, 1,
+                 '{"role":"user","time":{"created":1000}}');
+             INSERT INTO message VALUES ('msg_a', 'ses_child', 2, 2,
+                 '{"role":"assistant","parentID":"msg_u","modelID":"m-1","time":{"created":2000},"tokens":{"input":10,"output":5}}');"##,
+        )
+        .unwrap();
+    for (id, message, created, data) in [
+        (
+            "part_root",
+            "msg_root",
+            0_i64,
+            r#"{"type":"text","text":"root hello"}"#,
+        ),
+        (
+            "part_u",
+            "msg_u",
+            1_i64,
+            r#"{"type":"text","text":"hello"}"#,
+        ),
+        (
+            "part_r",
+            "msg_a",
+            2,
+            r#"{"type":"reasoning","text":"plan"}"#,
+        ),
+        (
+            "part_t1",
+            "msg_a",
+            3,
+            r#"{"type":"tool","tool":"read","callID":"c1","state":{"status":"running","input":{"path":"/partial"}}}"#,
+        ),
+        (
+            "part_t2",
+            "msg_a",
+            4,
+            r#"{"type":"tool","tool":"shell","callID":"c2","state":{"status":"completed","input":{"cmd":"ls"},"output":"ok"}}"#,
+        ),
+        ("part_x", "msg_a", 5, r#"{"type":"text","text":"done"}"#),
+        (
+            "part_c",
+            "msg_a",
+            6,
+            r#"{"type":"compaction","auto":true,"overflow":false,"tail_start_id":"msg_u"}"#,
+        ),
+    ] {
+        connection
+            .execute(
+                "INSERT INTO part VALUES (?1, ?2, 'ses_child', ?3, ?3, ?4)",
+                rusqlite::params![id, message, created, data],
+            )
+            .unwrap();
+    }
+    db
+}
+
+#[test]
+fn latest_sqlite_schema_roundtrips_branch_thinking_and_incremental_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = openagent_db(dir.path());
+    let codec = acop_opencode::codec();
+
+    // Enumeration keeps the parent edge of a branched session.
+    let refs = codec.sessions_in_file(&db).unwrap();
+    assert_eq!(refs.len(), 2);
+    let child = refs
+        .iter()
+        .find(|session| session.id == "ses_child")
+        .unwrap();
+    assert_eq!(child.parent.as_deref(), Some("ses_root"));
+
+    let decoded = codec.decode_session(child).unwrap();
+    let kinds: Vec<RecordKind> = decoded
+        .conversation
+        .records
+        .iter()
+        .map(|record| record.kind())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            RecordKind::Meta, // subagent-lineage (parent session)
+            RecordKind::User,
+            RecordKind::Reasoning,
+            RecordKind::ToolCall, // running: partial arguments
+            RecordKind::ToolCall, // completed
+            RecordKind::ToolResult,
+            RecordKind::Assistant,
+            RecordKind::System, // compaction boundary
+            RecordKind::Meta,   // usage
+        ]
+    );
+    assert_eq!(decoded.conversation.records[1].id.as_deref(), Some("msg_u"));
+    for record in &decoded.conversation.records[2..7] {
+        assert_eq!(record.id.as_deref(), Some("msg_a"));
+        assert_eq!(record.parent.as_deref(), Some("msg_u"));
+    }
+    match &decoded.conversation.records[3].body {
+        Body::ToolCall { args, .. } => assert_eq!(args["path"], "/partial"),
+        other => panic!("expected incremental tool call, got {other:?}"),
+    }
+    assert!(decoded.conversation.records.iter().any(|record| matches!(
+        &record.body,
+        Body::System { subtype, .. } if subtype == "compaction"
+    )));
+
+    // Re-encode through the generic lane: reasoning, both tool calls,
+    // the result and the branch edges survive.
+    let encoded = codec.encode(&decoded.conversation).unwrap();
+    let path = dir.path().join("roundtrip.jsonl");
+    std::fs::write(&path, encoded.lines.join("\n")).unwrap();
+    let back = codec.decode(&path).unwrap().conversation;
+    let back_kinds: Vec<RecordKind> = back.records.iter().map(|record| record.kind()).collect();
+    assert_eq!(
+        back_kinds,
+        [
+            RecordKind::User,
+            RecordKind::Reasoning,
+            RecordKind::ToolCall,
+            RecordKind::ToolCall,
+            RecordKind::ToolResult,
+            RecordKind::Assistant,
+            RecordKind::System,
+            RecordKind::Meta,
+        ]
+    );
+    assert_eq!(back.records[0].id.as_deref(), Some("msg_u"));
+    assert_eq!(back.records[1].parent.as_deref(), Some("msg_u"));
+    match &back.records[2].body {
+        Body::ToolCall { args, .. } => assert_eq!(args["path"], "/partial"),
+        other => panic!("expected incremental tool call, got {other:?}"),
+    }
+}
+
+#[test]
+fn whole_database_read_is_ambiguous_with_several_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = openagent_db(dir.path());
+    let error = acop_opencode::codec().decode(&db).unwrap_err();
+    assert!(
+        error.to_string().contains("holds 2 opencode sessions"),
+        "{error}"
+    );
+}
+
+#[test]
+fn scan_visits_one_resolved_data_store_once() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join(".local/share/opencode")).unwrap();
+    openagent_db(&home.path().join(".local/share/opencode"));
+    let _xdg = EnvGuard::take("XDG_DATA_HOME");
+    let scan = acop::store::scan(acop_opencode::codec(), home.path()).unwrap();
+    let ids: Vec<&str> = scan
+        .sessions
+        .iter()
+        .map(|entry| entry.session.id.as_str())
+        .collect();
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    assert!(ids.contains(&"ses_root"));
+    assert!(ids.contains(&"ses_child"));
 }
 
 #[test]

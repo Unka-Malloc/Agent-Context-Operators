@@ -123,6 +123,13 @@ impl Codec for PiCodec {
                 });
                 continue;
             };
+            let before = records.len();
+            let line_id = value.get("id").and_then(|v| v.as_str()).map(str::to_string);
+            let line_parent = value
+                .get("parentId")
+                .or_else(|| value.get("parent_id"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
             match value.get("type").and_then(|t| t.as_str()).unwrap_or("") {
                 "session" => {
                     if let Some(id) = value.get("id").and_then(|v| v.as_str()) {
@@ -294,6 +301,22 @@ impl Codec for PiCodec {
                         }
                     }
                 }
+                "compaction" => {
+                    records.push(Record {
+                        id: line_id.clone(),
+                        parent: line_parent.clone(),
+                        ts: value
+                            .get("timestamp")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string),
+                        ordinal: 0,
+                        body: Body::Meta {
+                            subtype: "compaction".to_string(),
+                            data: value.clone(),
+                        },
+                    });
+                    record_lines.push(index);
+                }
                 other => {
                     skipped.push(Skipped {
                         line: index,
@@ -304,6 +327,16 @@ impl Codec for PiCodec {
                         },
                         reason: "projection".to_string(),
                     });
+                }
+            }
+            // pi records node identity on the event wrapper, above the
+            // message object; every fanned record shares it.
+            for record in &mut records[before..] {
+                if record.id.is_none() {
+                    record.id = line_id.clone();
+                }
+                if record.parent.is_none() {
+                    record.parent = line_parent.clone();
                 }
             }
         }
@@ -364,7 +397,7 @@ impl Codec for PiCodec {
     }
 
     fn encode(&self, conversation: &Conversation) -> Result<Encoded> {
-        let (kept, projection) = self.project(conversation);
+        let (kept, mut projection) = self.project(conversation);
         let mut lines = Vec::new();
         lines.push(
             serde_json::json!({
@@ -381,15 +414,26 @@ impl Codec for PiCodec {
         let mut pending: Vec<&Record> = Vec::new();
         for rec in kept {
             match rec.kind() {
-                RecordKind::Assistant
-                | RecordKind::Reasoning
-                | RecordKind::ToolCall
-                | RecordKind::Meta => pending.push(rec),
+                RecordKind::Assistant | RecordKind::Reasoning | RecordKind::ToolCall => {
+                    pending.push(rec)
+                }
+                RecordKind::Meta => match &rec.body {
+                    Body::Meta { subtype, .. } if subtype == "usage" => pending.push(rec),
+                    Body::Meta { subtype, .. } if subtype == "compaction" => {
+                        flush_assistant(&mut pending, &mut lines);
+                        lines.push(compaction_line(rec));
+                    }
+                    _ => {
+                        projection.dropped.push((rec.ordinal, rec.kind()));
+                    }
+                },
                 RecordKind::User => {
                     flush_assistant(&mut pending, &mut lines);
                     lines.push(
                         serde_json::json!({
                             "type": "message",
+                            "id": rec.id,
+                            "parentId": rec.parent,
                             "timestamp": rec.ts,
                             "message": {"role": "user", "content": record_text(rec)},
                         })
@@ -408,6 +452,8 @@ impl Codec for PiCodec {
                         lines.push(
                             serde_json::json!({
                                 "type": "message",
+                                "id": rec.id,
+                                "parentId": rec.parent,
                                 "timestamp": rec.ts,
                                 "message": {
                                     "role": "toolResult",
@@ -470,6 +516,8 @@ fn flush_assistant(pending: &mut Vec<&Record>, lines: &mut Vec<String>) {
         return;
     }
     let mut usage = None;
+    let id = pending.iter().find_map(|rec| rec.id.clone());
+    let parent = pending.iter().find_map(|rec| rec.parent.clone());
     let blocks: Vec<serde_json::Value> = pending
         .iter()
         .filter_map(|rec| match &rec.body {
@@ -487,7 +535,7 @@ fn flush_assistant(pending: &mut Vec<&Record>, lines: &mut Vec<String>) {
                 "arguments": args,
             })),
             Body::Assistant { text, .. } => Some(serde_json::json!({"type": "text", "text": text})),
-            Body::Meta { data, .. } => {
+            Body::Meta { subtype, data } if subtype == "usage" => {
                 usage = Some(data.clone());
                 None
             }
@@ -497,12 +545,39 @@ fn flush_assistant(pending: &mut Vec<&Record>, lines: &mut Vec<String>) {
     lines.push(
         serde_json::json!({
             "type": "message",
+            "id": id,
+            "parentId": parent,
             "timestamp": pending.first().and_then(|r| r.ts.clone()),
             "message": {"role": "assistant", "content": blocks, "usage": usage},
         })
         .to_string(),
     );
     pending.clear();
+}
+
+/// Re-emit a decoded compaction row verbatim (summary, kept-entry
+/// pointer, token counters and node identity) under the record's own
+/// timestamp.
+fn compaction_line(rec: &Record) -> String {
+    let mut row = match &rec.body {
+        Body::Meta { data, .. } => data.as_object().cloned().unwrap_or_default(),
+        _ => serde_json::Map::new(),
+    };
+    row.insert("type".to_string(), serde_json::json!("compaction"));
+    if !row.contains_key("id") {
+        if let Some(id) = &rec.id {
+            row.insert("id".to_string(), serde_json::json!(id));
+        }
+    }
+    if !row.contains_key("parentId") {
+        if let Some(parent) = &rec.parent {
+            row.insert("parentId".to_string(), serde_json::json!(parent));
+        }
+    }
+    if let Some(ts) = &rec.ts {
+        row.insert("timestamp".to_string(), serde_json::json!(ts));
+    }
+    serde_json::Value::Object(row).to_string()
 }
 
 fn push(

@@ -315,6 +315,7 @@ fn decode_jsonl_lines(path: &Path, agent: &str, group: Option<&str>) -> Result<D
             conversation.updated_at = ts.clone();
         }
         let id = declared_record_id(&value);
+        let parent = declared_record_parent(&value);
         let bodies = bodies_with_meta(&value);
         if bodies.is_empty() {
             skipped.push(Skipped {
@@ -333,6 +334,11 @@ fn decode_jsonl_lines(path: &Path, agent: &str, group: Option<&str>) -> Result<D
                 id.clone(),
                 body,
             );
+            if let Some(parent) = &parent {
+                if let Some(record) = conversation.records.last_mut() {
+                    record.parent = Some(parent.clone());
+                }
+            }
         }
     }
     finalize(&mut conversation);
@@ -637,6 +643,8 @@ pub fn encode_jsonl(conversation: &Conversation) -> Result<Encoded> {
                         "sessionId": conversation.session_id,
                         "type": "message",
                         "timestamp": rec.ts,
+                        "id": rec.id,
+                        "parentId": rec.parent,
                         "message": {"role": "user", "content": content},
                     })
                     .to_string(),
@@ -659,6 +667,8 @@ pub fn encode_jsonl(conversation: &Conversation) -> Result<Encoded> {
                         "sessionId": conversation.session_id,
                         "type": "message",
                         "timestamp": rec.ts,
+                        "id": rec.id,
+                        "parentId": rec.parent,
                         "message": {
                             "role": "toolResult",
                             "toolCallId": call_id,
@@ -683,6 +693,8 @@ pub fn encode_jsonl(conversation: &Conversation) -> Result<Encoded> {
                         "sessionId": conversation.session_id,
                         "type": "system",
                         "timestamp": rec.ts,
+                        "id": rec.id,
+                        "parentId": rec.parent,
                         "subtype": subtype,
                         "content": text,
                     })
@@ -744,6 +756,25 @@ fn finalize(conversation: &mut Conversation) {
 fn bodies_from_value(value: &Value) -> Vec<Body> {
     let role = extract_role(value);
     let model = native_model(value);
+    // Harness event rows carry their own subtype (`compaction`,
+    // `stop_hook_summary`, …) and a text payload; the canonical `system`
+    // record keeps both rather than flattening the row to an event name.
+    if native_content_semantic(value) == "system" {
+        let text = value
+            .get("content")
+            .or_else(|| value.pointer("/message/content"))
+            .or_else(|| value.get("text"))
+            .and_then(extract_text)
+            .unwrap_or_default();
+        return vec![Body::System {
+            subtype: value
+                .get("subtype")
+                .and_then(Value::as_str)
+                .unwrap_or("system")
+                .to_string(),
+            text,
+        }];
+    }
     if let Some(blocks) = content_blocks(value) {
         let bodies: Vec<Body> = blocks
             .iter()
@@ -758,9 +789,23 @@ fn bodies_from_value(value: &Value) -> Vec<Body> {
     // `USER_INPUT` is a user turn, not an event — content-block types
     // (`tool_use`, `thinking`, …) carry their own dispatch inside
     // `body_from_block`.
-    let kind = kind_from_semantic(&role);
+    // A `tool` speaker role carries either a call or its result. The
+    // wrapped message's native semantic (`toolResult`, `tool_result`, …)
+    // decides which; dispatching on the coarse role alone would read a
+    // result back as another call.
+    let semantic = if role == "tool" {
+        let native = native_content_semantic(message_payload(value));
+        if native.is_empty() {
+            native_content_semantic(value)
+        } else {
+            native
+        }
+    } else {
+        role.clone()
+    };
+    let kind = kind_from_semantic(&semantic);
     if kind != MessageKind::Text {
-        return vec![structured_body(kind, &normalize_semantic(&role), value)];
+        return vec![structured_body(kind, &normalize_semantic(&semantic), value)];
     }
     let Some(text) = extract_text(value) else {
         return Vec::new();
@@ -1563,6 +1608,16 @@ fn declared_record_id(value: &Value) -> Option<String> {
         .filter(|id| !id.trim().is_empty())
 }
 
+/// A line's declared parent node identity (`parentId`/`parentUuid`), the
+/// branch edge a store records when its messages form a tree.
+fn declared_record_parent(value: &Value) -> Option<String> {
+    find_string(
+        value,
+        &["parentId", "parent_id", "parentUuid", "parent_uuid"],
+    )
+    .filter(|parent| !parent.trim().is_empty())
+}
+
 /// `is_conversation_uuid_component`: 36 chars, dashes at 8/13/18/23,
 /// hex elsewhere.
 fn is_conversation_uuid_component(value: &str) -> bool {
@@ -2058,6 +2113,8 @@ fn flush_assistant(
         } => Some(model.clone()),
         _ => None,
     });
+    let id = pending.iter().find_map(|rec| rec.id.clone());
+    let parent = pending.iter().find_map(|rec| rec.parent.clone());
     let blocks: Vec<Value> = pending
         .iter()
         .filter_map(|rec| match &rec.body {
@@ -2081,6 +2138,8 @@ fn flush_assistant(
             "sessionId": session_id,
             "type": "message",
             "timestamp": pending.first().and_then(|rec| rec.ts.clone()),
+            "id": id,
+            "parentId": parent,
             "message": {
                 "role": "assistant",
                 "model": model,
@@ -2101,6 +2160,8 @@ fn usage_line(record: &Record, usage: &Value, session_id: &str) -> String {
         "sessionId": session_id,
         "type": "message",
         "timestamp": record.ts,
+        "id": record.id,
+        "parentId": record.parent,
         "message": {"role": "assistant", "content": [], "usage": usage},
     })
     .to_string()
@@ -2215,14 +2276,14 @@ mod tests {
         assert_eq!(
             kinds,
             vec![
-                RecordKind::System,    // the {"type":"session"} header event
-                RecordKind::User,      // plain role/text line
-                RecordKind::Reasoning, // thinking block
-                RecordKind::Assistant, // text block
-                RecordKind::ToolCall,  // toolCall block
-                RecordKind::Meta,      // usage on the assistant line
-                RecordKind::System,    // role:toolResult envelopes fold to a nameless tool event
-                RecordKind::System     // the telemetry event
+                RecordKind::System,     // the {"type":"session"} header event
+                RecordKind::User,       // plain role/text line
+                RecordKind::Reasoning,  // thinking block
+                RecordKind::Assistant,  // text block
+                RecordKind::ToolCall,   // toolCall block
+                RecordKind::Meta,       // usage on the assistant line
+                RecordKind::ToolResult, // role:toolResult envelope
+                RecordKind::System      // the telemetry event
             ]
         );
         assert_eq!(decoded.record_lines, vec![0, 1, 2, 2, 2, 2, 3, 4]);
@@ -2258,20 +2319,25 @@ mod tests {
             }
             other => panic!("expected tool call, got {other:?}"),
         }
+        match &conv.records[6].body {
+            Body::ToolResult {
+                call_id,
+                content,
+                is_error,
+                ..
+            } => {
+                assert_eq!(call_id.as_deref(), Some("call-1"));
+                assert_eq!(content, "done");
+                assert!(!is_error);
+            }
+            other => panic!("expected tool result, got {other:?}"),
+        }
         match &conv.records[5].body {
             Body::Meta { subtype, data } => {
                 assert_eq!(subtype, "usage");
                 assert_eq!(data["promptTokens"], 10);
             }
             other => panic!("expected usage meta, got {other:?}"),
-        }
-        match &conv.records[6].body {
-            Body::System { subtype, .. } => {
-                // role:"toolResult" normalizes to the "tool" role — a
-                // nameless envelope is a tool event record, not a call.
-                assert_eq!(subtype, "tool");
-            }
-            other => panic!("expected tool event, got {other:?}"),
         }
         // Ordinals are assigned in record order.
         for (i, rec) in conv.records.iter().enumerate() {
@@ -2555,9 +2621,7 @@ mod tests {
                 RecordKind::Assistant,
                 RecordKind::ToolCall,
                 RecordKind::Meta,
-                // A `role:"toolResult"` envelope reads as a tool-call
-                // semantic — the name keeps it a call record here.
-                RecordKind::ToolCall,
+                RecordKind::ToolResult,
                 RecordKind::System,
             ]
         );
@@ -2575,6 +2639,125 @@ mod tests {
                 assert_eq!(data["totalTokens"], 9);
             }
             other => panic!("expected usage meta, got {other:?}"),
+        }
+        match &back.conversation.records[5].body {
+            Body::ToolResult {
+                call_id,
+                name,
+                content,
+                is_error,
+            } => {
+                assert_eq!(call_id.as_deref(), Some("c1"));
+                assert_eq!(name.as_deref(), Some("fake_tool"));
+                assert_eq!(content, &serde_json::json!("done"));
+                assert!(!is_error);
+            }
+            other => panic!("expected tool result, got {other:?}"),
+        }
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn encode_jsonl_round_trips_branch_nodes_and_compaction() {
+        let mut conv = Conversation::new("sess-branch");
+        conv.agent = Some("synthetic".into());
+        conv.records = vec![
+            Record {
+                id: Some("u1".into()),
+                parent: None,
+                ts: Some("2026-01-01T10:00:00Z".into()),
+                ordinal: 0,
+                body: Body::User {
+                    text: "root question".into(),
+                    model: None,
+                    attachments: Vec::new(),
+                },
+            },
+            Record {
+                id: Some("a1".into()),
+                parent: Some("u1".into()),
+                ts: Some("2026-01-01T10:00:01Z".into()),
+                ordinal: 1,
+                body: Body::Reasoning {
+                    text: "thought chain".into(),
+                },
+            },
+            Record {
+                id: Some("a1".into()),
+                parent: Some("u1".into()),
+                ts: Some("2026-01-01T10:00:01Z".into()),
+                ordinal: 2,
+                body: Body::ToolCall {
+                    call_id: Some("c1".into()),
+                    name: "read".into(),
+                    args: serde_json::json!({"path": "/synthetic"}),
+                },
+            },
+            Record {
+                id: Some("u2".into()),
+                parent: Some("u1".into()),
+                ts: Some("2026-01-01T10:00:02Z".into()),
+                ordinal: 3,
+                body: Body::User {
+                    text: "branch question".into(),
+                    model: None,
+                    attachments: Vec::new(),
+                },
+            },
+            Record {
+                id: Some("s1".into()),
+                parent: Some("u2".into()),
+                ts: Some("2026-01-01T10:00:03Z".into()),
+                ordinal: 4,
+                body: Body::System {
+                    subtype: "compaction".into(),
+                    text: "compressed summary".into(),
+                },
+            },
+        ];
+
+        let encoded = encode_jsonl(&conv).unwrap();
+        let lines: Vec<Value> = encoded
+            .lines
+            .iter()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines[0]["id"], "u1");
+        assert_eq!(lines[0]["parentId"], Value::Null);
+        // The assistant run keeps the message node identity.
+        assert_eq!(lines[1]["id"], "a1");
+        assert_eq!(lines[1]["parentId"], "u1");
+        // A second user turn branching from the root keeps its edge.
+        assert_eq!(lines[2]["id"], "u2");
+        assert_eq!(lines[2]["parentId"], "u1");
+        assert_eq!(lines[3]["id"], "s1");
+        assert_eq!(lines[3]["parentId"], "u2");
+
+        let path = write_temp("branch-roundtrip.jsonl", &encoded.lines.join("\n"));
+        let back = decode_jsonl(&path, "synthetic").unwrap();
+        let conv = back.conversation;
+        let ids: Vec<_> = conv.records.iter().map(|r| r.id.as_deref()).collect();
+        assert_eq!(
+            ids,
+            vec![Some("u1"), Some("a1"), Some("a1"), Some("u2"), Some("s1")]
+        );
+        assert_eq!(conv.records[1].parent.as_deref(), Some("u1"));
+        assert_eq!(conv.records[2].parent.as_deref(), Some("u1"));
+        assert_eq!(conv.records[3].parent.as_deref(), Some("u1"));
+        match &conv.records[2].body {
+            Body::ToolCall { args, .. } => assert_eq!(args["path"], "/synthetic"),
+            other => panic!("expected tool call, got {other:?}"),
+        }
+        match &conv.records[3].body {
+            Body::User { text, .. } => assert_eq!(text, "branch question"),
+            other => panic!("expected branch user, got {other:?}"),
+        }
+        match &conv.records[4].body {
+            Body::System { subtype, text } => {
+                assert_eq!(subtype, "compaction");
+                assert_eq!(text, "compressed summary");
+            }
+            other => panic!("expected compaction system, got {other:?}"),
         }
         std::fs::remove_file(&path).ok();
     }

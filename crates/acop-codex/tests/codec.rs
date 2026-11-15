@@ -96,6 +96,100 @@ fn encode_decode_roundtrip() {
 }
 
 #[test]
+fn latest_schema_roundtrips_reasoning_tools_and_reports_meta() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = concat!(
+        r#"{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"11111111-2222-3333-4444-555555555555","timestamp":"2026-01-01T00:00:00Z","cwd":"/tmp/proj","forked_from_id":"00000000-0000-0000-0000-000000000000","parent_thread_id":"00000000-0000-0000-0000-000000000000"}}"#,
+        "\n",
+        r#"{"timestamp":"2026-01-01T00:00:01Z","type":"response_item","payload":{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"think"}],"encrypted_content":"blob"}}"#,
+        "\n",
+        r#"{"timestamp":"2026-01-01T00:00:02Z","type":"response_item","payload":{"type":"custom_tool_call","id":"ctc_1","call_id":"call_1","name":"exec","input":"{\"cmd\":\"ls\"}"}}"#,
+        "\n",
+        r#"{"timestamp":"2026-01-01T00:00:03Z","type":"response_item","payload":{"type":"function_call","id":"fc_1","call_id":"call_2","name":"read","arguments":"{\"path\":\"/a\"}"}}"#,
+        "\n",
+        r#"{"timestamp":"2026-01-01T00:00:04Z","type":"response_item","payload":{"type":"custom_tool_call_output","id":"ctco_1","call_id":"call_1","output":[{"type":"input_text","text":"ok"}]}}"#,
+        "\n",
+        r#"{"timestamp":"2026-01-01T00:00:05Z","type":"compacted","payload":{"message":"","replacement_history":[{"type":"message","role":"user","content":[{"type":"input_text","text":"summary"}]}]}}"#,
+        "\n",
+    );
+    let path = dir.path().join("rollout-latest.jsonl");
+    std::fs::write(&path, fixture).unwrap();
+
+    let codec = acop_codex::codec();
+    let decoded = codec.decode(&path).unwrap();
+    let kinds: Vec<RecordKind> = decoded
+        .conversation
+        .records
+        .iter()
+        .map(|record| record.kind())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            RecordKind::Meta, // session_meta (fork provenance)
+            RecordKind::Reasoning,
+            RecordKind::ToolCall,
+            RecordKind::ToolCall,
+            RecordKind::ToolResult,
+            RecordKind::Meta, // compacted boundary
+        ]
+    );
+    let meta = match &decoded.conversation.records[0].body {
+        Body::Meta { data, .. } => data,
+        other => panic!("expected session meta, got {other:?}"),
+    };
+    assert_eq!(
+        meta["forked_from_id"],
+        "00000000-0000-0000-0000-000000000000"
+    );
+    assert!(decoded.conversation.records.iter().any(|record| matches!(
+        &record.body,
+        Body::Meta { subtype, .. } if subtype == "codex:compacted"
+    )));
+
+    let encoded = codec.encode(&decoded.conversation).unwrap();
+    // session_meta and compacted are store metadata the wire cannot carry
+    // as conversation; the drop is reported, not silent.
+    assert_eq!(encoded.projection.dropped.len(), 2);
+    assert!(encoded
+        .projection
+        .dropped
+        .iter()
+        .all(|(_, kind)| *kind == RecordKind::Meta));
+    assert!(encoded
+        .projection
+        .adapted
+        .iter()
+        .any(|(_, kind)| *kind == RecordKind::Reasoning));
+
+    let back_path = dir.path().join("roundtrip-latest.jsonl");
+    std::fs::write(&back_path, encoded.lines.join("\n")).unwrap();
+    let back = codec.decode(&back_path).unwrap().conversation;
+    let back_kinds: Vec<RecordKind> = back.records.iter().map(|record| record.kind()).collect();
+    assert_eq!(
+        back_kinds,
+        [
+            RecordKind::Meta,
+            RecordKind::Reasoning,
+            RecordKind::ToolCall,
+            RecordKind::ToolCall,
+            RecordKind::ToolResult,
+        ]
+    );
+    match &back.records[1].body {
+        Body::Reasoning { text } => assert_eq!(text, "think"),
+        other => panic!("expected reasoning, got {other:?}"),
+    }
+    match &back.records[2].body {
+        Body::ToolCall { name, args, .. } => {
+            assert_eq!(name, "exec");
+            assert_eq!(args, &serde_json::json!("{\"cmd\":\"ls\"}"));
+        }
+        other => panic!("expected tool call, got {other:?}"),
+    }
+}
+
+#[test]
 fn redact_scrubs_text() {
     let codec = acop_codex::codec();
     let line: serde_json::Value = serde_json::from_str(

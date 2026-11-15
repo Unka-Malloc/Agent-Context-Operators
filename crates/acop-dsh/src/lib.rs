@@ -46,7 +46,7 @@ static CAPABILITIES: CapabilityMatrix = CapabilityMatrix::new(
         Capability::Native,      // reasoning
         Capability::Native,      // tool-call
         Capability::Native,      // tool-result
-        Capability::Unsupported, // system — no native event row
+        Capability::Native,      // system — `system/message` event rows
         Capability::Unsupported, // meta — meta rows are store-internal
     ],
 );
@@ -231,6 +231,7 @@ impl Codec for DshCodec {
                     RecordKind::Assistant | RecordKind::Reasoning => "assistant/message",
                     RecordKind::ToolCall => "tool/call",
                     RecordKind::ToolResult => "tool/result",
+                    RecordKind::System => "system/message",
                     kind => unreachable!("unsupported kind {kind:?} kept by projection"),
                 },
                 data,
@@ -533,6 +534,25 @@ fn decode_session(path: &Path) -> Result<Decoded> {
                 }
                 push_meta(&mut conversation, ts, "agent-inbox-spliced", data);
             }
+            "system/message" => {
+                let text = data
+                    .pointer("/message/content")
+                    .or_else(|| data.get("content"))
+                    .and_then(content_text)
+                    .unwrap_or_default();
+                push(
+                    &mut conversation,
+                    ts,
+                    Body::System {
+                        subtype: data
+                            .get("subtype")
+                            .and_then(Value::as_str)
+                            .unwrap_or("system")
+                            .to_string(),
+                        text,
+                    },
+                );
+            }
             "assistant/message" => {
                 if let Some(blocks) = data
                     .get("message")
@@ -572,12 +592,12 @@ fn decode_session(path: &Path) -> Result<Decoded> {
                                             .and_then(Value::as_str)
                                             .unwrap_or("tool")
                                             .to_string(),
-                                        args: block
-                                            .get("input")
-                                            .or_else(|| block.get("arguments"))
-                                            .or_else(|| block.get("args"))
-                                            .cloned()
-                                            .unwrap_or(Value::Null),
+                                        args: tool_args(
+                                            block
+                                                .get("input")
+                                                .or_else(|| block.get("arguments"))
+                                                .or_else(|| block.get("args")),
+                                        ),
                                     },
                                 );
                             }
@@ -636,11 +656,7 @@ fn decode_session(path: &Path) -> Result<Decoded> {
                             .and_then(Value::as_str)
                             .unwrap_or("tool")
                             .to_string(),
-                        args: data
-                            .get("input")
-                            .or_else(|| data.get("arguments"))
-                            .cloned()
-                            .unwrap_or(Value::Null),
+                        args: tool_args(data.get("input").or_else(|| data.get("arguments"))),
                     },
                 );
             }
@@ -771,6 +787,19 @@ fn project_user(conversation: &mut Conversation, data: &Value, ts: Option<String
     });
 }
 
+/// The text of a content-block array (joining `text` blocks) or of one
+/// text-bearing block.
+fn content_text(value: &Value) -> Option<String> {
+    match value {
+        Value::Array(blocks) => {
+            let parts: Vec<String> = blocks.iter().filter_map(extract_text).collect();
+            let joined = parts.join("\n");
+            (!joined.trim().is_empty()).then_some(joined)
+        }
+        other => extract_text(other),
+    }
+}
+
 /// Pull the text a block carries: an explicit `text` field, or the first
 /// string-shaped content carrier the block offers.
 fn extract_text(block: &Value) -> Option<String> {
@@ -868,7 +897,27 @@ fn record_event_data(rec: &Record) -> Value {
             "message": content,
             "isError": is_error,
         }),
+        Body::System { subtype, text } => json!({
+            "subtype": subtype,
+            "message": {
+                "role": "system",
+                "content": [{ "type": "text", "text": text }],
+            }
+        }),
         _ => Value::Null,
+    }
+}
+
+/// Tool arguments are persisted as an object on assistant message
+/// blocks but as a JSON-encoded string on `tool/call` rows; both decode
+/// to the canonical object so a round trip does not change the shape.
+fn tool_args(value: Option<&Value>) -> Value {
+    match value {
+        Some(Value::String(raw)) => {
+            serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.clone()))
+        }
+        Some(value) => value.clone(),
+        None => Value::Null,
     }
 }
 

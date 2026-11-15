@@ -444,13 +444,10 @@ pub fn decode(
         let model = message_model(data).or_else(|| session_model_label(meta.model.as_deref()));
         let parent = find_string(data, &["parentID", "parentId", "parent_id"]);
         let blocks = parts.remove(&message.id).unwrap_or_default();
-        let record_id = |block: usize, total: usize| {
-            if total == 1 {
-                Some(message.id.clone())
-            } else {
-                Some(format!("{}:{index}:{block}", message.id))
-            }
-        };
+        // Every part of one message shares the source message's node
+        // identity: `parentID` edges point at that id, so synthesizing
+        // per-part ids would leave the branch graph dangling.
+        let record_id = |_block: usize, _total: usize| Some(message.id.clone());
         let before = records.len();
         if blocks.is_empty() {
             // A message without parts still decodes its own blob —
@@ -673,6 +670,23 @@ fn project_part(
                 parent,
             );
         }
+        PartKind::Compaction => {
+            // The store records a compaction boundary rather than the
+            // summary text; keep the boundary as a harness system row so
+            // it is not mistaken for conversation content or dropped.
+            push_full(
+                records,
+                record_lines,
+                line,
+                ts.clone(),
+                Body::System {
+                    subtype: "compaction".to_string(),
+                    text: String::new(),
+                },
+                id,
+                parent,
+            );
+        }
         PartKind::Metadata => {
             push_full(
                 records,
@@ -800,6 +814,7 @@ enum PartKind {
     Reasoning,
     ToolCall,
     ToolResult,
+    Compaction,
     Metadata,
     Error,
     Event,
@@ -848,6 +863,9 @@ fn semantic_kind(semantic: &str) -> PartKind {
         || semantic.contains("exception")
     {
         return PartKind::Error;
+    }
+    if semantic == "compaction" {
+        return PartKind::Compaction;
     }
     if semantic == "metadata"
         || matches!(

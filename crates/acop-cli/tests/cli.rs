@@ -13,6 +13,13 @@ fn acop(home: &Path, args: &[&str]) -> (bool, String, String) {
         .env("APPDATA", home.join("AppData/Roaming"))
         .env("LOCALAPPDATA", home.join("AppData/Local"))
         .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("XDG_DATA_HOME", home.join(".local/share"))
+        // Host exports relocate agent stores; a test home must stay
+        // self-contained or a scan escapes into the developer's data.
+        .env_remove("DSH_HOME")
+        .env_remove("COPILOT_HOME")
+        .env_remove("KIMI_CODE_HOME")
+        .env_remove("PI_CODING_AGENT_SESSION_DIR")
         .output()
         .expect("acop runs");
     (

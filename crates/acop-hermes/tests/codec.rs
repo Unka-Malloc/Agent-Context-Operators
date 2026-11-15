@@ -1,4 +1,4 @@
-use acop::model::{Conversation, RecordKind};
+use acop::model::{Body, Conversation, RecordKind};
 use std::path::PathBuf;
 
 const HM_ID: &str = "12345678-1234-1234-1234-123456789abc";
@@ -184,4 +184,93 @@ fn sqlite_file_enumerates_session_keys() {
     let sessions = acop_hermes::codec().sessions_in_file(&db).unwrap();
     assert!(!sessions.is_empty());
     assert!(sessions.iter().all(|s| s.key.is_some() && s.path == db));
+}
+
+#[test]
+fn latest_schema_roundtrips_reasoning_tools_branch_and_compaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = "12345678-1234-1234-1234-123456789abc";
+    let path = dir.path().join("transcript.jsonl");
+    std::fs::write(
+        &path,
+        concat!(
+            r#"{"type":"session","sessionId":"12345678-1234-1234-1234-123456789abc","id":"12345678-1234-1234-1234-123456789abc","cwd":"/work/proj","timestamp":"2026-01-01T10:00:00Z"}"#,
+            "\n",
+            r#"{"sessionId":"12345678-1234-1234-1234-123456789abc","role":"user","id":"u1","parentId":null,"text":"hello agent","timestamp":"2026-01-01T10:00:01Z"}"#,
+            "\n",
+            r#"{"sessionId":"12345678-1234-1234-1234-123456789abc","type":"message","id":"a1","parentId":"u1","timestamp":"2026-01-01T10:00:02Z","message":{"role":"assistant","model":"m-1","content":[{"type":"thinking","thinking":"chain of thought"},{"type":"toolCall","id":"c1","name":"read","arguments":{"path":"/a"}},{"type":"text","text":"answer"}]}}"#,
+            "\n",
+            r#"{"sessionId":"12345678-1234-1234-1234-123456789abc","type":"compaction","id":"k1","parentId":"a1","summary":"compressed summary","timestamp":"2026-01-01T10:00:03Z"}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let codec = acop_hermes::codec();
+    let decoded = codec.decode(&path).unwrap();
+    assert_eq!(decoded.conversation.session_id, id);
+    let kinds: Vec<RecordKind> = decoded
+        .conversation
+        .records
+        .iter()
+        .map(|record| record.kind())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            RecordKind::System, // session header
+            RecordKind::User,
+            RecordKind::Reasoning,
+            RecordKind::ToolCall,
+            RecordKind::Assistant,
+            RecordKind::System, // compaction boundary
+        ]
+    );
+    match &decoded.conversation.records[2].body {
+        Body::Reasoning { text } => assert_eq!(text, "chain of thought"),
+        other => panic!("expected reasoning, got {other:?}"),
+    }
+    assert_eq!(decoded.conversation.records[2].id.as_deref(), Some("a1"));
+    assert_eq!(
+        decoded.conversation.records[2].parent.as_deref(),
+        Some("u1")
+    );
+    assert_eq!(decoded.conversation.records[3].id.as_deref(), Some("a1"));
+    assert_eq!(
+        decoded.conversation.records[5].parent.as_deref(),
+        Some("a1")
+    );
+
+    let encoded = codec.encode(&decoded.conversation).unwrap();
+    let lines: Vec<serde_json::Value> = encoded
+        .lines
+        .iter()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    // The assistant run keeps one node identity; the compaction line
+    // keeps its branch edge.
+    assert!(lines
+        .iter()
+        .any(|line| line["id"] == "a1" && line["parentId"] == "u1"));
+    assert!(lines
+        .iter()
+        .any(|line| line["id"] == "k1" && line["parentId"] == "a1"));
+
+    let back_path = dir.path().join("roundtrip.jsonl");
+    std::fs::write(&back_path, encoded.lines.join("\n")).unwrap();
+    let back = codec.decode(&back_path).unwrap().conversation;
+    let back_kinds: Vec<RecordKind> = back.records.iter().map(|record| record.kind()).collect();
+    assert_eq!(back_kinds, kinds);
+    assert!(back.records.iter().any(|record| matches!(
+        &record.body,
+        Body::System { subtype, text } if subtype == "compaction" && text == "compressed summary"
+    )));
+    match back
+        .records
+        .iter()
+        .find(|record| record.kind() == RecordKind::ToolCall)
+        .map(|record| &record.body)
+    {
+        Some(Body::ToolCall { args, .. }) => assert_eq!(args["path"], "/a"),
+        other => panic!("expected tool call, got {other:?}"),
+    }
 }

@@ -5,6 +5,30 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Restores an environment variable on drop so one test's relocation
+/// never leaks into a sibling running in the same process.
+struct EnvGuard {
+    key: &'static str,
+    saved: Option<std::ffi::OsString>,
+}
+
+impl EnvGuard {
+    fn take(key: &'static str) -> Self {
+        let saved = std::env::var_os(key);
+        std::env::remove_var(key);
+        Self { key, saved }
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        match &self.saved {
+            Some(value) => std::env::set_var(self.key, value),
+            None => std::env::remove_var(self.key),
+        }
+    }
+}
+
 fn header(id: &str, extra: Value) -> Value {
     let mut row = json!({ "type": "session", "version": 4, "id": id });
     row.as_object_mut()
@@ -192,6 +216,9 @@ fn encode_roundtrip_and_store_path() {
     assert!(kinds.contains(&RecordKind::Reasoning));
     assert!(kinds.contains(&RecordKind::ToolCall));
 
+    // A host that already exports DSH_HOME must not relocate the
+    // default assertion — the override is exercised explicitly below.
+    let _env = EnvGuard::take("DSH_HOME");
     let home = tmp.path();
     let target = codec.store_path(home, &conv).unwrap();
     assert_eq!(target, home.join(".dsh/sessions/proj/sess-1/session.jsonl"));
@@ -200,8 +227,154 @@ fn encode_roundtrip_and_store_path() {
     let dsh_home = tmp.path().join("relocated-dsh");
     std::env::set_var("DSH_HOME", &dsh_home);
     let target = codec.store_path(home, &conv).unwrap();
-    std::env::remove_var("DSH_HOME");
     assert_eq!(target, dsh_home.join("sessions/proj/sess-1/session.jsonl"));
+}
+
+#[test]
+fn latest_schema_roundtrips_stream_blocks_system_and_tool_args() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("proj/sess-latest");
+    let lines = vec![
+        header(
+            "sess-latest",
+            json!({ "cwd": "/work/proj", "createdAt": 1_700_000_000_000_i64 }),
+        )
+        .to_string(),
+        event(
+            0,
+            "user/message",
+            json!({ "id": "u1", "role": "user", "content": [{"type":"text","text":"run it"}] }),
+        ),
+        event(
+            1,
+            "assistant/message",
+            json!({
+                "turn": 1,
+                "step": 1,
+                "message": {
+                    "id": "m1",
+                    "source": {"model":"deepseek-v4"},
+                    "content": [
+                        {"type":"reasoning","text":"plan the command"},
+                        {"type":"text","text":"running"},
+                        {"type":"tool-call","id":"c1","name":"shell","input":{"cmd":"ls"}},
+                    ]
+                },
+                // Streaming trace: the settled message above is authoritative,
+                // the incremental chunks must not produce duplicate records.
+                "stream": [
+                    {"chunk":{"type":"reasoning-chunks","text":"plan "}},
+                    {"chunk":{"type":"text-chunks","text":"run"}},
+                    {"chunk":{"type":"tool-call-chunks","id":"c1","arguments":"{\"cmd\""}},
+                    {"chunk":{"type":"usage","usage":{"inputTokens":7,"outputTokens":3,"totalTokens":10}}}
+                ],
+            }),
+        ),
+        event(
+            2,
+            "system/message",
+            json!({
+                "turn": 1,
+                "step": 1,
+                "message": {
+                    "role": "system",
+                    "content": [{"type":"text","text":"workspace-write mode"}]
+                }
+            }),
+        ),
+        event(
+            3,
+            "tool/call",
+            json!({ "callId": "c1", "name": "shell", "arguments": "{\"cmd\":\"ls\"}" }),
+        ),
+        event(
+            4,
+            "tool/result",
+            json!({
+                "callId": "c1",
+                "name": "shell",
+                "message": {"content":"ok"},
+                "isError": false
+            }),
+        ),
+    ];
+    let path = write_session(&dir, "session.jsonl", &lines);
+    let codec = acop_dsh::codec();
+    let decoded = codec.decode(&path).unwrap();
+    let conv = &decoded.conversation;
+    let kinds: Vec<RecordKind> = conv.records.iter().map(|r| r.kind()).collect();
+    assert_eq!(
+        kinds,
+        [
+            RecordKind::Meta, // header
+            RecordKind::User,
+            RecordKind::Reasoning,
+            RecordKind::Assistant,
+            RecordKind::ToolCall,
+            RecordKind::Meta, // usage
+            RecordKind::System,
+            RecordKind::ToolResult,
+        ]
+    );
+    // The `tool/call` row duplicates call c1 carried by the assistant
+    // message, so it is reported as skipped rather than doubled.
+    assert!(decoded
+        .skipped
+        .iter()
+        .any(|s| s.native_type.as_deref() == Some("tool/call")));
+    // Stream chunks must not add reasoning/assistant/tool records.
+    assert_eq!(
+        conv.records
+            .iter()
+            .filter(|r| r.kind() == RecordKind::Reasoning)
+            .count(),
+        1
+    );
+    match conv
+        .records
+        .iter()
+        .find(|r| r.kind() == RecordKind::System)
+        .map(|r| &r.body)
+    {
+        Some(Body::System { text, .. }) => assert_eq!(text, "workspace-write mode"),
+        other => panic!("expected system record, got {other:?}"),
+    }
+
+    let encoded = codec.encode(conv).unwrap();
+    // Meta rows are store-internal and reported dropped; every
+    // conversation record is native.
+    assert!(encoded
+        .projection
+        .dropped
+        .iter()
+        .all(|(_, kind)| *kind == RecordKind::Meta));
+    let rewritten = tmp.path().join("out/session.jsonl");
+    fs::create_dir_all(rewritten.parent().unwrap()).unwrap();
+    fs::write(&rewritten, encoded.lines.join("\n") + "\n").unwrap();
+    let again = codec.decode(&rewritten).unwrap().conversation;
+    let back: Vec<RecordKind> = again.records.iter().map(|r| r.kind()).collect();
+    assert_eq!(
+        back,
+        [
+            RecordKind::Meta,
+            RecordKind::User,
+            RecordKind::Reasoning,
+            RecordKind::Assistant,
+            RecordKind::ToolCall,
+            RecordKind::System,
+            RecordKind::ToolResult,
+        ]
+    );
+    match &again
+        .records
+        .iter()
+        .find(|r| r.kind() == RecordKind::ToolCall)
+        .unwrap()
+        .body
+    {
+        Body::ToolCall { args, .. } => assert_eq!(args["cmd"], "ls"),
+        other => panic!("expected tool call, got {other:?}"),
+    }
 }
 
 #[test]

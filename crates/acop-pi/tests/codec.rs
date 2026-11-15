@@ -120,6 +120,102 @@ fn encode_roundtrips_native_shape() {
 }
 
 #[test]
+fn latest_schema_roundtrips_compaction_and_branch_nodes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("myproj_42.jsonl");
+    std::fs::write(
+        &path,
+        concat!(
+            r#"{"type":"session","id":"42","timestamp":"2025-01-01T00:00:00Z","cwd":"/work/p"}"#,
+            "\n",
+            r#"{"type":"message","id":"u1","parentId":null,"timestamp":"2025-01-01T00:00:01Z","message":{"role":"user","content":"hello"}}"#,
+            "\n",
+            r#"{"type":"message","id":"a1","parentId":"u1","timestamp":"2025-01-01T00:00:02Z","message":{"role":"assistant","model":"m-1","content":[{"type":"thinking","thinking":"plan"},{"type":"text","text":"working"},{"type":"toolCall","id":"c1","name":"read","arguments":{"path":"/a"}}],"usage":{"inputTokens":10,"outputTokens":5}}}"#,
+            "\n",
+            r#"{"type":"compaction","id":"k1","parentId":"a1","timestamp":"2025-01-01T00:00:03Z","summary":"compressed summary","firstKeptEntryId":"a1","tokensBefore":100}"#,
+            "\n",
+            r#"{"type":"message","id":"a2","parentId":"k1","timestamp":"2025-01-01T00:00:04Z","message":{"role":"assistant","model":"m-1","content":"after compaction"}}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+
+    let codec = acop_pi::codec();
+    let decoded = codec.decode(&path).unwrap();
+    let kinds: Vec<RecordKind> = decoded
+        .conversation
+        .records
+        .iter()
+        .map(|r| r.kind())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            RecordKind::User,
+            RecordKind::Reasoning,
+            RecordKind::Assistant,
+            RecordKind::ToolCall,
+            RecordKind::Meta, // usage
+            RecordKind::Meta, // compaction
+            RecordKind::Assistant,
+        ]
+    );
+    assert_eq!(decoded.conversation.records[0].id.as_deref(), Some("u1"));
+    assert_eq!(
+        decoded.conversation.records[1].parent.as_deref(),
+        Some("u1")
+    );
+    let compaction = decoded
+        .conversation
+        .records
+        .iter()
+        .find_map(|record| match &record.body {
+            Body::Meta { subtype, data } if subtype == "compaction" => Some(data),
+            _ => None,
+        })
+        .expect("compaction meta");
+    assert_eq!(compaction["summary"], "compressed summary");
+    assert_eq!(compaction["firstKeptEntryId"], "a1");
+
+    let encoded = codec.encode(&decoded.conversation).unwrap();
+    assert!(encoded.projection.dropped.is_empty());
+    let lines: Vec<serde_json::Value> = encoded
+        .lines
+        .iter()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines[1]["id"], "u1");
+    assert_eq!(lines[2]["id"], "a1");
+    assert_eq!(lines[2]["parentId"], "u1");
+    assert_eq!(lines[3]["type"], "compaction");
+    assert_eq!(lines[3]["summary"], "compressed summary");
+    assert_eq!(lines[3]["parentId"], "a1");
+
+    let back_path = dir.path().join("roundtrip_42.jsonl");
+    std::fs::write(&back_path, encoded.lines.join("\n")).unwrap();
+    let back = codec.decode(&back_path).unwrap().conversation;
+    let back_kinds: Vec<RecordKind> = back.records.iter().map(|r| r.kind()).collect();
+    assert_eq!(
+        back_kinds,
+        [
+            RecordKind::User,
+            RecordKind::Reasoning,
+            RecordKind::Assistant,
+            RecordKind::ToolCall,
+            RecordKind::Meta,
+            RecordKind::Meta,
+            RecordKind::Assistant,
+        ]
+    );
+    assert_eq!(back.records[0].id.as_deref(), Some("u1"));
+    assert_eq!(back.records[1].parent.as_deref(), Some("u1"));
+    assert!(back.records.iter().any(|record| matches!(
+        &record.body,
+        Body::Meta { data, .. } if data["summary"] == "compressed summary"
+    )));
+}
+
+#[test]
 fn store_path_honors_env_override() {
     let dir = tempfile::tempdir().unwrap();
     let conv = Conversation::new("abc");

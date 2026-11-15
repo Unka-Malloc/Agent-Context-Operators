@@ -192,6 +192,90 @@ fn encode_roundtrips_native_rows() {
 }
 
 #[test]
+fn latest_schema_roundtrips_system_reasoning_tools_and_branch_nodes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    std::fs::write(
+        &path,
+        concat!(
+            r#"{"type":"session.start","id":"s0","data":{"sessionId":"copilot-latest","context":{"cwd":"/work/proj"}},"timestamp":"2026-01-01T10:00:00Z"}"#,
+            "\n",
+            r#"{"type":"system.message","id":"s1","parentId":"s0","data":{"role":"system","content":"system instructions"},"timestamp":"2026-01-01T10:00:01Z"}"#,
+            "\n",
+            r#"{"type":"user.message","id":"u1","parentId":"s1","data":{"messageId":"u1","content":"inspect"},"timestamp":"2026-01-01T10:00:02Z"}"#,
+            "\n",
+            r#"{"type":"assistant.message","id":"a1","parentId":"u1","data":{"messageId":"a1","content":"done","model":"m-1","reasoningText":"think","toolRequests":[{"toolCallId":"c1","name":"read","arguments":{"path":"/a"}}],"usage":{"promptTokens":10,"completionTokens":2}},"timestamp":"2026-01-01T10:00:03Z"}"#,
+            "\n",
+            r#"{"type":"tool.execution_complete","id":"r1","parentId":"a1","data":{"toolCallId":"c1","toolName":"read","result":"file body","success":true},"timestamp":"2026-01-01T10:00:04Z"}"#,
+            "\n",
+            r#"{"type":"session.shutdown","id":"x1","parentId":"r1","data":{"reason":"exit"},"timestamp":"2026-01-01T10:00:05Z"}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+
+    let codec = acop_copilot::codec();
+    let decoded = codec.decode(&path).unwrap();
+    let kinds: Vec<RecordKind> = decoded
+        .conversation
+        .records
+        .iter()
+        .map(|r| r.kind())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            RecordKind::System,
+            RecordKind::User,
+            RecordKind::Reasoning,
+            RecordKind::Assistant,
+            RecordKind::ToolCall,
+            RecordKind::Meta,
+            RecordKind::ToolResult,
+            RecordKind::Meta,
+        ]
+    );
+    assert_eq!(decoded.conversation.records[0].id.as_deref(), Some("s1"));
+    assert_eq!(
+        decoded.conversation.records[1].parent.as_deref(),
+        Some("s1")
+    );
+    assert_eq!(
+        decoded.conversation.records[2].parent.as_deref(),
+        Some("u1")
+    );
+    assert_eq!(
+        decoded.conversation.records[5].parent.as_deref(),
+        Some("u1")
+    );
+
+    let encoded = codec.encode(&decoded.conversation).unwrap();
+    let lines: Vec<serde_json::Value> = encoded
+        .lines
+        .iter()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines[1]["type"], "system.message");
+    assert_eq!(lines[1]["data"]["content"], "system instructions");
+    assert_eq!(lines[2]["type"], "user.message");
+    assert_eq!(lines[2]["parentId"], "s1");
+    assert_eq!(lines[3]["type"], "assistant.message");
+    assert_eq!(lines[3]["parentId"], "u1");
+    assert_eq!(lines[3]["data"]["reasoningText"], "think");
+    assert_eq!(lines[3]["data"]["toolRequests"][0]["toolCallId"], "c1");
+    assert_eq!(lines[4]["type"], "tool.execution_complete");
+    assert_eq!(lines[4]["parentId"], "a1");
+
+    let back_path = dir.path().join("roundtrip.jsonl");
+    std::fs::write(&back_path, encoded.lines.join("\n")).unwrap();
+    let back = codec.decode(&back_path).unwrap().conversation;
+    let back_kinds: Vec<RecordKind> = back.records.iter().map(|r| r.kind()).collect();
+    assert_eq!(back_kinds, kinds);
+    assert_eq!(back.records[0].id.as_deref(), Some("s1"));
+    assert_eq!(back.records[1].parent.as_deref(), Some("s1"));
+}
+
+#[test]
 fn store_path_lands_in_session_state_layout() {
     let dir = tempfile::tempdir().unwrap();
     std::env::set_var("COPILOT_HOME", dir.path());

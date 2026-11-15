@@ -211,10 +211,16 @@ impl Codec for OpenCodeCodec {
         }
     }
 
-    /// Database artifacts decode through the shared container probe
-    /// (`key = None`); every file format dispatches by extension.
+    /// Database artifacts decode through the shared OpenAgent lane when
+    /// they carry the `session`/`message`/`part` schema — a whole-file
+    /// read is only unambiguous for a one-session database. Other
+    /// containers fall back to the shared probe; every file format
+    /// dispatches by extension.
     fn decode(&self, path: &Path) -> Result<Decoded> {
         if SQLITE_EXTENSIONS.contains(&extension_of(path).as_str()) {
+            if let Some(decoded) = decode_openagent_database(path)? {
+                return Ok(decoded);
+            }
             return acop::generic::decode_sqlite(path, None, self.id());
         }
         acop::generic::dispatch(path, self.id())
@@ -254,6 +260,33 @@ fn extension_of(path: &Path) -> String {
         .and_then(|e| e.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase()
+}
+
+/// Decode a whole database that carries the OpenAgent schema: a single
+/// stored session is unambiguous, several require an id so a caller
+/// never silently exports the wrong one.
+fn decode_openagent_database(path: &Path) -> Result<Option<Decoded>> {
+    let Some(connection) = acop::generic::openagent::open_read_only(path) else {
+        return Ok(None);
+    };
+    let Some(refs) = acop::generic::openagent::session_refs(&connection, path) else {
+        return Ok(None);
+    };
+    match refs.as_slice() {
+        [] => Ok(None),
+        [session] => acop::generic::openagent::decode(&connection, path, &session.id, "opencode")?
+            .map(Some)
+            .ok_or_else(|| Error::Decode {
+                path: path.to_path_buf(),
+                line: 0,
+                message: format!("session `{}` could not be decoded", session.id),
+            }),
+        many => Err(Error::Usage(format!(
+            "{}: sqlite store holds {} opencode sessions — address one by id",
+            path.display(),
+            many.len()
+        ))),
+    }
 }
 
 /// Session refs in one database: `session` rows keyed by `id` under

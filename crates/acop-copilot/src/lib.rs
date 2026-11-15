@@ -41,13 +41,13 @@ pub struct CopilotCodec;
 const CAPABILITIES: CapabilityMatrix = CapabilityMatrix::new(
     true,
     [
-        Capability::Native,      // user — `user.message` rows
-        Capability::Native,      // assistant — `assistant.message` rows
-        Capability::Adapted,     // reasoning — folds into `assistant.message` data.reasoningText
-        Capability::Native,      // tool-call — `tool.execution_start` rows / `toolRequests`
-        Capability::Native,      // tool-result — `tool.execution_complete` rows
-        Capability::Unsupported, // system — the transcript writes no harness-event row
-        Capability::Adapted,     // meta — usage rides inside `assistant.message` data
+        Capability::Native,  // user — `user.message` rows
+        Capability::Native,  // assistant — `assistant.message` rows
+        Capability::Adapted, // reasoning — folds into `assistant.message` data.reasoningText
+        Capability::Native,  // tool-call — `tool.execution_start` rows / `toolRequests`
+        Capability::Native,  // tool-result — `tool.execution_complete` rows
+        Capability::Native,  // system — `system.message` rows
+        Capability::Adapted, // meta — usage rides inside `assistant.message` data
     ],
 );
 
@@ -337,6 +337,8 @@ impl Codec for CopilotCodec {
                         lines.push(
                             json!({
                                 "type": "user.message",
+                                "id": rec.id,
+                                "parentId": rec.parent,
                                 "data": {
                                     "messageId": rec.id,
                                     "content": text,
@@ -360,6 +362,8 @@ impl Codec for CopilotCodec {
                         lines.push(
                             json!({
                                 "type": "tool.execution_complete",
+                                "id": rec.id,
+                                "parentId": rec.parent,
                                 "data": {
                                     "toolCallId": call_id,
                                     "toolName": name,
@@ -372,7 +376,21 @@ impl Codec for CopilotCodec {
                         );
                     }
                 }
-                RecordKind::System => {}
+                RecordKind::System => {
+                    flush_assistant(&mut pending, &mut lines);
+                    if let Body::System { text, .. } = &rec.body {
+                        lines.push(
+                            json!({
+                                "type": "system.message",
+                                "id": rec.id,
+                                "parentId": rec.parent,
+                                "data": {"role": "system", "content": text},
+                                "timestamp": rec.ts,
+                            })
+                            .to_string(),
+                        );
+                    }
+                }
             }
         }
         flush_assistant(&mut pending, &mut lines);
@@ -626,6 +644,38 @@ fn decode_transcript(path: &Path, raw: &str) -> Result<Decoded> {
             continue;
         }
         let before = records.len();
+        let parent = value
+            .get("parentId")
+            .or_else(|| value.get("parent_id"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if event_type == "system.message" {
+            let text = data
+                .get("content")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| extract_text(data))
+                .unwrap_or_default();
+            push(
+                &mut records,
+                &mut record_lines,
+                index,
+                value
+                    .get("id")
+                    .or_else(|| data.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                ts.clone(),
+                Body::System {
+                    subtype: "system".to_string(),
+                    text,
+                },
+            );
+            for record in &mut records[before..] {
+                record.parent = parent.clone();
+            }
+            continue;
+        }
         match message_kind(event_type) {
             SemanticKind::Text => match event_type {
                 "user.message" => {
@@ -875,6 +925,11 @@ fn decode_transcript(path: &Path, raw: &str) -> Result<Decoded> {
                     data: usage,
                 },
             );
+        }
+        for record in &mut records[before..] {
+            if record.parent.is_none() {
+                record.parent = parent.clone();
+            }
         }
     }
     conv.updated_at = records
@@ -1798,6 +1853,8 @@ fn flush_assistant(pending: &mut Vec<&Record>, lines: &mut Vec<String>) {
         return;
     }
     let ts = pending.first().and_then(|r| r.ts.clone());
+    let id = pending.iter().find_map(|r| r.id.clone());
+    let parent = pending.iter().find_map(|r| r.parent.clone());
     let mut data = json!({});
     let mut assistant = false;
     for rec in pending.iter() {
@@ -1844,6 +1901,8 @@ fn flush_assistant(pending: &mut Vec<&Record>, lines: &mut Vec<String>) {
         lines.push(
             json!({
                 "type": "assistant.message",
+                "id": id,
+                "parentId": parent,
                 "data": data,
                 "timestamp": ts,
             })
@@ -1855,6 +1914,8 @@ fn flush_assistant(pending: &mut Vec<&Record>, lines: &mut Vec<String>) {
                 Body::Reasoning { text } => lines.push(
                     json!({
                         "type": "assistant.reasoning",
+                        "id": rec.id,
+                        "parentId": rec.parent,
                         "data": {"content": text},
                         "timestamp": rec.ts,
                     })
@@ -1867,6 +1928,8 @@ fn flush_assistant(pending: &mut Vec<&Record>, lines: &mut Vec<String>) {
                 } => lines.push(
                     json!({
                         "type": "tool.execution_start",
+                        "id": rec.id,
+                        "parentId": rec.parent,
                         "data": {
                             "toolCallId": call_id,
                             "toolName": name,

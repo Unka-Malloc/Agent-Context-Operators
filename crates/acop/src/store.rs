@@ -5,6 +5,7 @@
 //! operators can report coverage honestly instead of silently scoping to
 //! whatever happens to be readable.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -106,11 +107,19 @@ pub fn scan(codec: &dyn Codec, home: &Path) -> Result<StoreScan> {
         sessions: Vec::new(),
         unreadable_roots: Vec::new(),
     };
+    // Cards may declare the same store twice under different templates
+    // (`{home}/.local/share/opencode` and `{xdg_data}/opencode` resolve to
+    // one directory when XDG_DATA_HOME is unset). Enumerating it twice
+    // would report every session twice, so a resolved path is visited once.
+    let mut seen_roots = HashSet::new();
     for root in codec.history() {
         if !codec.session_kinds().contains(&root.kind) {
             continue;
         }
         let path = codec.expand_root(&root, home);
+        if !seen_roots.insert(path.clone()) {
+            continue;
+        }
         match codec.enumerate(&root, &path) {
             Ok(sessions) => {
                 scan.sessions
