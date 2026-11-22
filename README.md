@@ -20,13 +20,16 @@ acop list [--agent <name>|--all]
 acop export --agent <name> --session <id|path> [-o <file>] [--format acop-json]
 acop transform --from <name> --to <name> --session <id|path> [-o <file>]
 acop import --agent <name> --file <path> [--from <name>] [--dry-run]
-acop edit --agent <name> --session <id|path> --delete <sel> | --redact <sel> [--marker <text>] [--dry-run]
+acop edit --agent <name> --session <id|path> --delete <sel> | --redact <sel> | --scrub <sel> [--marker <text>] [--dry-run]
 acop snapshot create --agent <name>|--all | list | restore <name> [--dry-run]
 ```
 
 Selectors (`<sel>`): `kind:<tag>`, `index:<a>-<b>`, `id:<record-id>`,
 `matching:<regex>` — comma-combinable. Edit snapshots the affected file
-before writing.
+before writing. `--redact` blanks a record's textual payload; `--scrub`
+masks only credential-shaped spans (vendor API keys, Bearer/Basic tokens,
+JWTs, PEM private keys and lease descriptors), so the transcript remains
+auditable before offline archive or cross-environment migration.
 
 Hosts embedding `a4aa` get these operators for free — `a4aa::context`
 re-exports the whole `acop` API next to `a4aa::hooks`. ACOP owns the

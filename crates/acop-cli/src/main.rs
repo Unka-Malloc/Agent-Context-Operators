@@ -518,18 +518,24 @@ fn cmd_edit(args: &Args, home: &Path) -> Result<(), Error> {
     let file = acop::store::resolve_session(codec, home, session)?
         .session
         .path;
-    let op = match (args.get("delete"), args.get("redact")) {
-        (Some(sel), None) => EditOp::Delete(Selectors::parse(sel)?),
-        (None, Some(sel)) => EditOp::Redact {
+    let marker = || {
+        args.get("marker")
+            .map(String::from)
+            .unwrap_or_else(|| acop::redact::DEFAULT_MARKER.into())
+    };
+    let op = match (args.get("delete"), args.get("redact"), args.get("scrub")) {
+        (Some(sel), None, None) => EditOp::Delete(Selectors::parse(sel)?),
+        (None, Some(sel), None) => EditOp::Redact {
             selectors: Selectors::parse(sel)?,
-            marker: args
-                .get("marker")
-                .map(String::from)
-                .unwrap_or_else(|| "<redacted>".into()),
+            marker: marker(),
+        },
+        (None, None, Some(sel)) => EditOp::Scrub {
+            selectors: Selectors::parse(sel)?,
+            marker: marker(),
         },
         _ => {
             return Err(Error::Usage(
-                "edit needs exactly one of --delete <sel> or --redact <sel>".into(),
+                "edit needs exactly one of --delete <sel>, --redact <sel> or --scrub <sel>".into(),
             ))
         }
     };
@@ -654,7 +660,7 @@ fn usage() -> &'static str {
      \x20 acop import --agent <a> --file <path> [--from <a>] [--dry-run]\n\
      \x20 acop fork --agent <a> --session <id|path> [--to <b>] [--at <n>] [-o <file>] [--dry-run] [--json]\n\
      \x20 acop archive --session <id|path> [--agent <a>] [-o <file>] [--dry-run] [--json]\n\
-     \x20 acop edit --agent <a> --session <id|path> --delete <sel>|--redact <sel> [--marker t] [--dry-run]\n\
+     \x20 acop edit --agent <a> --session <id|path> --delete <sel>|--redact <sel>|--scrub <sel> [--marker t] [--dry-run]\n\
      \x20 acop snapshot create [--agent a,b|--all] | list | restore <name> [--force] [--dry-run]\n\
      \x20 acop stores [--agent a,b|--all]\n\
      \x20 acop capabilities [--agent a,b|--all]\n\

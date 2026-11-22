@@ -74,16 +74,44 @@ pub struct Skipped {
     pub reason: String,
 }
 
+/// What `Decoded::record_lines` addresses.
+///
+/// The edit operator only rewrites physical text lines; a decoder that
+/// reports array positions, container field offsets or no locator at all
+/// must not be treated as line-addressed. Declaring the locator
+/// explicitly keeps a document/sqlite index from being mistaken for a
+/// source line (a minified two-message document has two items but one
+/// physical line).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LineAddressing {
+    /// `record_lines[i]` is a 0-based physical line of the source text.
+    Lines,
+    /// `record_lines[i]` is an item/field index inside a container
+    /// (JSON array position, SQLite column offset, …), not a text line.
+    Items,
+    /// The decoder reports no per-record locator.
+    None,
+}
+
 /// Output of decoding one session file.
 #[derive(Debug)]
 pub struct Decoded {
     pub conversation: Conversation,
-    /// `record_lines[i]` is the source line index (0-based) that produced
-    /// `conversation.records[i]`. A line may produce several records.
+    /// `record_lines[i]` addresses the source location that produced
+    /// `conversation.records[i]`; what it addresses is declared by
+    /// `addressing`. A line may produce several records.
     pub record_lines: Vec<usize>,
-    /// Total lines in the source file.
+    /// Total lines in the source file (physical lines for `Lines`).
     pub line_count: usize,
+    pub addressing: LineAddressing,
     pub skipped: Vec<Skipped>,
+}
+
+impl Decoded {
+    /// Whether `record_lines` can be applied by a line-oriented editor.
+    pub fn is_line_addressed(&self) -> bool {
+        self.addressing == LineAddressing::Lines
+    }
 }
 
 /// One addressable session inside a store: a file for file-based
@@ -285,6 +313,17 @@ pub trait Codec {
     /// `marker`. `None` means the line holds no redactable text; the
     /// edit operator then skips it for `--redact`.
     fn redact_line(&self, line: &serde_json::Value, marker: &str) -> Option<serde_json::Value>;
+
+    /// Mask credential-shaped spans in one raw line, leaving ordinary
+    /// conversation text intact. `None` means no credential shape was
+    /// found; the edit operator then skips the line for `--scrub`.
+    ///
+    /// The default walks every string field, which covers native header,
+    /// environment and tool-argument payloads uniformly. Codecs override
+    /// only when their line is not a JSON object or needs narrower scope.
+    fn scrub_line(&self, line: &serde_json::Value, marker: &str) -> Option<serde_json::Value> {
+        crate::redact::redact_line(line, marker)
+    }
 
     /// Kinds projected through this codec — helper for projection fills.
     fn project<'a>(&self, conversation: &'a Conversation) -> (Vec<&'a Record>, Projection) {

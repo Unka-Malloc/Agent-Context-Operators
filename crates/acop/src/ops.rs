@@ -480,6 +480,7 @@ mod tests {
             Ok(Decoded {
                 conversation,
                 record_lines,
+                addressing: crate::LineAddressing::Lines,
                 line_count: text.lines().count(),
                 skipped: vec![],
             })

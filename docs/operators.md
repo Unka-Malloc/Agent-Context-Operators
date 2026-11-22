@@ -130,7 +130,8 @@ behavior without naming the lane.
 ## edit
 
 ```
-acop edit --agent <a> --session <id|path> (--delete <sel> | --redact <sel> [--marker t]) [--dry-run]
+acop edit --agent <a> --session <id|path> (--delete <sel> | --redact <sel> | --scrub <sel>)
+          [--marker t] [--dry-run]
 ```
 
 Fine-grained mutation of one produced file, line-granular over the
@@ -145,10 +146,32 @@ native JSONL store:
   place — message text, thinking/reasoning, tool arguments and outputs
   (codex `encrypted_content` is cleared too). The record stays; the
   content is gone. Default marker is `<redacted>`.
+- `--scrub` masks credential-shaped spans in place and keeps the rest
+  of the line intact. It is the optional pre-archive / cross-environment
+  migration pass: vendor API keys (OpenAI/Anthropic/OpenRouter, Google,
+  AWS, GitHub, GitLab, Slack, Stripe, npm, Shopify, Square, PyPI,
+  Hugging Face, DigitalOcean, Twilio, SendGrid, Mailgun, Telegram,
+  Discord, Groq, xAI, Cohere, Perplexity, Replicate, Fireworks, Together,
+  Azure storage), JWT and PEM private-key blocks, `Authorization:
+  Bearer`/`Basic` credentials and lease descriptors (`lease:`,
+  `lease_…`, `lico-lease-…`, `lease://…`, `leaseDescriptor`
+  assignments, and structured `leaseDescriptor` containers masked
+  whole). Every string field is walked, so headers, environment dumps
+  and tool arguments are covered too.
+  Prefix rules are narrow; ordinary assignment rules demand an opaque
+  16+ character value containing a digit (a descriptor-named key also
+  accepts a words-joined opaque value), so ordinary prose and code such
+  as `let api_key = get_api_key();` stay untouched. The captured span is
+  replaced, not the whole field — key names and quotes survive. Default
+  marker is `<redacted>`.
 
 Every write is atomic and preceded by a backup under
 `~/.local/state/acop/backups/<ts>-<rand>/` mirroring the absolute path.
 Unparseable lines pass through untouched.
+
+Credential rules live in `acop::redact`; both positive examples and
+negative boundary cases (prose, identifiers, placeholders, short
+`sk-`-prefixed words) are covered by its unit tests.
 
 ### Selectors
 

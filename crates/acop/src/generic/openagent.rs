@@ -514,6 +514,7 @@ pub fn decode(
     Ok(Some(Decoded {
         conversation: conv,
         record_lines,
+        addressing: crate::LineAddressing::Items,
         line_count,
         skipped,
     }))

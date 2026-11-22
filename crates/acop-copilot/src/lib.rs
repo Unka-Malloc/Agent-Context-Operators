@@ -943,6 +943,7 @@ fn decode_transcript(path: &Path, raw: &str) -> Result<Decoded> {
     Ok(Decoded {
         conversation: conv,
         record_lines,
+        addressing: acop::LineAddressing::Lines,
         line_count,
         skipped,
     })
@@ -1081,6 +1082,7 @@ fn project_chat_session(item: &Value, index: usize) -> Decoded {
     Decoded {
         conversation: conv,
         record_lines,
+        addressing: acop::LineAddressing::Items,
         line_count: messages.len() + 1,
         skipped,
     }

@@ -1,6 +1,6 @@
 //! `acop edit` — fine-grained mutation of one produced session file.
 //!
-//! Two operators, both line-granular over the native JSONL store:
+//! Three operators, all line-granular over the native JSONL store:
 //!
 //! - `--delete <sel>` removes every source line *all* of whose decoded
 //!   records are selected. A line that produced several records (e.g. a
@@ -10,6 +10,10 @@
 //! - `--redact <sel> [--marker <text>]` asks the codec to rewrite the
 //!   line's textual payload in place (thinking, arguments, outputs) —
 //!   the record stays, the content is gone.
+//! - `--scrub <sel> [--marker <text>]` masks only credential-shaped
+//!   spans (vendor API keys, Bearer/Basic tokens, JWTs, PEM private
+//!   keys and lease descriptors) in every string field, keeping the
+//!   rest of the conversation text for audit and migration.
 //!
 //! Every write is atomic and preceded by a file backup under the
 //! snapshot area (`~/.local/state/acop/backups/`).
@@ -22,6 +26,10 @@ use crate::{codec::Codec, snapshot, util, Error, Result, Selectors};
 pub enum EditOp {
     Delete(Selectors),
     Redact {
+        selectors: Selectors,
+        marker: String,
+    },
+    Scrub {
         selectors: Selectors,
         marker: String,
     },
@@ -51,6 +59,17 @@ pub fn apply(
     dry_run: bool,
 ) -> Result<EditReport> {
     let decoded = codec.decode(path)?;
+    // A document item, a SQLite field offset or a missing locator is
+    // not a physical line. Applying a line edit to those indices would
+    // rewrite the wrong line, leave broken JSON, or panic; refuse
+    // before touching anything.
+    if !decoded.is_line_addressed() {
+        return Err(Error::Usage(format!(
+            "{}: {} sessions are not line-addressed — edit needs a line-oriented transcript",
+            path.display(),
+            codec.id()
+        )));
+    }
     let raw = std::fs::read_to_string(path).map_err(Error::io(path))?;
     let mut lines: Vec<serde_json::Value> = raw
         .lines()
@@ -62,7 +81,9 @@ pub fn apply(
     }
 
     let selectors = match op {
-        EditOp::Delete(s) | EditOp::Redact { selectors: s, .. } => s,
+        EditOp::Delete(s)
+        | EditOp::Redact { selectors: s, .. }
+        | EditOp::Scrub { selectors: s, .. } => s,
     };
     let selected: BTreeSet<u64> = selectors
         .apply(&decoded.conversation.records)
@@ -125,6 +146,20 @@ pub fn apply(
                     }
                     None => report.conflicts.push(format!(
                         "line {} holds no redactable text — skipped",
+                        line + 1
+                    )),
+                }
+            }
+        }
+        EditOp::Scrub { marker, .. } => {
+            for line in &selected_lines {
+                match codec.scrub_line(&lines[*line], marker) {
+                    Some(new) => {
+                        lines[*line] = new;
+                        report.rewritten.push(*line);
+                    }
+                    None => report.conflicts.push(format!(
+                        "line {} holds no credential-shaped text — skipped",
                         line + 1
                     )),
                 }

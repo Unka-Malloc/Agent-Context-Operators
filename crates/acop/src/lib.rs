@@ -17,6 +17,7 @@ pub mod error;
 pub mod generic;
 pub mod model;
 pub mod ops;
+pub mod redact;
 pub mod search;
 pub mod select;
 pub mod snapshot;
@@ -24,10 +25,12 @@ pub mod store;
 pub mod util;
 
 pub use codec::{
-    Capability, CapabilityMatrix, Codec, Decoded, Encoded, ForkMode, Projection, Skipped,
+    Capability, CapabilityMatrix, Codec, Decoded, Encoded, ForkMode, LineAddressing, Projection,
+    Skipped,
 };
 pub use error::{Error, Result};
 pub use model::{Attachment, Body, Conversation, ForkOrigin, Record, RecordKind, FORMAT};
+pub use redact::{redact_line, redact_text, redact_value, Redaction, Redactor};
 pub use select::{Selector, Selectors};
 pub use store::{
     HistoryRoot, SessionEntry, StoreKind, StoreScan, TranscriptUsage, UsageTemporality,

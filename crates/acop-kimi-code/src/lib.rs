@@ -428,6 +428,7 @@ impl Codec for KimiCodeCodec {
         Ok(Decoded {
             conversation: conv,
             record_lines,
+            addressing: acop::LineAddressing::Lines,
             line_count,
             skipped,
         })

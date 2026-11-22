@@ -349,3 +349,124 @@ fn archive_retains_transcript_and_marks_store() {
     assert!(!ok);
     assert!(err.contains("no-such"), "{err}");
 }
+
+#[test]
+fn scrub_masks_credentials_without_blanking_conversation_text() {
+    let home = tempfile::tempdir().unwrap();
+    let rollout = seed_codex(home.path());
+
+    // A synthetic credential shape built at runtime; keep the fixture from
+    // reading like a real token in source.
+    let token = format!(
+        "ghp_{}",
+        (0..36)
+            .map(|index| if index % 2 == 0 { 'A' } else { '7' })
+            .collect::<String>()
+    );
+    let line = serde_json::json!({
+        "timestamp": "2026-01-01T00:00:04Z",
+        "type": "response_item",
+        "payload": {
+            "type": "message",
+            "id": "m4",
+            "role": "user",
+            "content": [{
+                "type": "input_text",
+                "text": format!("deploy with {token} then keep this audit note")
+            }]
+        }
+    });
+    let mut text = std::fs::read_to_string(&rollout).unwrap();
+    text.push_str(&line.to_string());
+    text.push('\n');
+    std::fs::write(&rollout, text).unwrap();
+
+    // Dry-run reports the rewrite but leaves the credential in place.
+    let (ok, out, err) = acop(
+        home.path(),
+        &[
+            "edit",
+            "--agent",
+            "codex",
+            "--session",
+            "abcdefab",
+            "--scrub",
+            "matching:deploy",
+            "--dry-run",
+        ],
+    );
+    assert!(ok, "{err} {out}");
+    assert!(out.contains("would rewrote line"), "{out}");
+    assert!(std::fs::read_to_string(&rollout).unwrap().contains(&token));
+
+    // Real scrub masks only the credential span and preserves the rest.
+    let (ok, out, err) = acop(
+        home.path(),
+        &[
+            "edit",
+            "--agent",
+            "codex",
+            "--session",
+            "abcdefab",
+            "--scrub",
+            "matching:deploy",
+        ],
+    );
+    assert!(ok, "{err} {out}");
+    assert!(out.contains("rewrote line"), "{out}");
+    assert!(out.contains("backup:"), "{out}");
+    let edited = std::fs::read_to_string(&rollout).unwrap();
+    assert!(!edited.contains(&token), "{edited}");
+    assert!(
+        edited.contains("deploy with <redacted> then keep this audit note"),
+        "{edited}"
+    );
+    // Other records are untouched: scrub is span-level, not file-level.
+    assert!(edited.contains("release notes summary here"), "{edited}");
+}
+
+#[test]
+fn edit_refuses_non_line_addressed_documents() {
+    let home = tempfile::tempdir().unwrap();
+    // A minified document: two records, one physical line. `record_lines`
+    // addresses array items here, so a line edit would rewrite the wrong
+    // span — every operator refuses before touching the file.
+    let document = home.path().join("minified.json");
+    let synthetic = format!("sk-{}{}", "synthetic", "9x".repeat(10));
+    let original = format!(
+        r#"{{"messages":[{{"role":"user","content":"Bearer {synthetic}"}},{{"role":"assistant","content":"Bearer {synthetic}"}}]}}"#
+    );
+    std::fs::write(&document, &original).unwrap();
+
+    let (ok, _, err) = acop(
+        home.path(),
+        &[
+            "edit",
+            "--agent",
+            "codex",
+            "--session",
+            document.to_str().unwrap(),
+            "--scrub",
+            "kind:user",
+        ],
+    );
+    assert!(!ok, "scrub must refuse an item-addressed document");
+    assert!(err.contains("not line-addressed"), "{err}");
+    assert_eq!(std::fs::read_to_string(&document).unwrap(), original);
+
+    let (ok, _, err) = acop(
+        home.path(),
+        &[
+            "edit",
+            "--agent",
+            "codex",
+            "--session",
+            document.to_str().unwrap(),
+            "--delete",
+            "kind:user",
+        ],
+    );
+    assert!(!ok);
+    assert!(err.contains("not line-addressed"), "{err}");
+    assert_eq!(std::fs::read_to_string(&document).unwrap(), original);
+}

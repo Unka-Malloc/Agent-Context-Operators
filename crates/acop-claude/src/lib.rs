@@ -213,6 +213,7 @@ impl Codec for ClaudeCodec {
         Ok(Decoded {
             conversation: conv,
             record_lines,
+            addressing: acop::LineAddressing::Lines,
             line_count,
             skipped,
         })

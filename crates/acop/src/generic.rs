@@ -345,6 +345,7 @@ fn decode_jsonl_lines(path: &Path, agent: &str, group: Option<&str>) -> Result<D
     Ok(Decoded {
         conversation,
         record_lines,
+        addressing: crate::LineAddressing::Lines,
         line_count,
         skipped,
     })
@@ -392,6 +393,7 @@ pub fn decode_json_document(path: &Path, agent: &str) -> Result<Decoded> {
     Ok(Decoded {
         conversation,
         record_lines,
+        addressing: crate::LineAddressing::Items,
         line_count,
         skipped: Vec::new(),
     })
@@ -492,6 +494,7 @@ pub fn decode_json_document_session(path: &Path, selector: &str, agent: &str) ->
     Ok(Decoded {
         conversation,
         record_lines,
+        addressing: crate::LineAddressing::Items,
         line_count,
         skipped: Vec::new(),
     })
@@ -591,6 +594,7 @@ pub fn decode_text(path: &Path, agent: &str) -> Result<Decoded> {
     Ok(Decoded {
         conversation,
         record_lines,
+        addressing: crate::LineAddressing::Lines,
         line_count,
         skipped: Vec::new(),
     })
@@ -1817,6 +1821,7 @@ pub fn decode_sqlite(path: &Path, key: Option<&str>, agent: &str) -> Result<Deco
     Ok(Decoded {
         conversation,
         record_lines,
+        addressing: crate::LineAddressing::Items,
         line_count: row.field_count,
         skipped: Vec::new(),
     })

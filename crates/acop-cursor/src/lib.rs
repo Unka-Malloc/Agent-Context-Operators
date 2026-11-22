@@ -952,6 +952,7 @@ fn decode_composer_session(
     Ok(Decoded {
         conversation,
         record_lines,
+        addressing: acop::LineAddressing::Items,
         line_count: bubble_ids.len() + 1,
         skipped,
     })
@@ -1182,6 +1183,7 @@ fn decode_cli_store(connection: &Connection, path: &Path) -> Result<Decoded> {
     Ok(Decoded {
         conversation,
         record_lines,
+        addressing: acop::LineAddressing::Items,
         line_count: blob_count + 1,
         skipped,
     })
@@ -1597,6 +1599,7 @@ fn decode_transcript(path: &Path) -> Result<Decoded> {
     Ok(Decoded {
         conversation,
         record_lines,
+        addressing: acop::LineAddressing::Lines,
         line_count,
         skipped,
     })

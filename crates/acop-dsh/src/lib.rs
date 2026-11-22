@@ -703,6 +703,7 @@ fn decode_session(path: &Path) -> Result<Decoded> {
         line_count: events.len() + 1,
         conversation,
         record_lines,
+        addressing: acop::LineAddressing::Lines,
         skipped,
     })
 }
