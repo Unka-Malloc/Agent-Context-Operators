@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{codec::Codec, Error, Result};
 
-pub use acop_usage_core::{QueryOutput, ReadPlan, ReadQuery, SchemaCapture, SqliteUsageSpec};
+pub use acop_usage_core::{
+    Coverage, QueryOutput, ReadPlan, ReadQuery, ReportedTokens, SchemaCapture, SqliteUsageSpec,
+    UsageDetail, UsageSession,
+};
 pub mod sqlite_usage;
 
 /// A declared location in an agent's history surface — ACOP's own

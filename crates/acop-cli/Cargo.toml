@@ -17,8 +17,8 @@ acop-antigravity = { path = "../acop-antigravity", version = "0.2.0" }
 acop-claude = { path = "../acop-claude", version = "0.2.0" }
 acop-codex = { path = "../acop-codex", version = "0.2.0" }
 acop-copilot = { path = "../acop-copilot", version = "0.2.0" }
-acop-cursor = { path = "../acop-cursor", version = "0.2.0" }
 acop-dsh = { path = "../acop-dsh", version = "0.2.0" }
+acop-grok = { path = "../acop-grok", version = "0.2.0" }
 acop-hermes = { path = "../acop-hermes", version = "0.2.0" }
 acop-kilo-code = { path = "../acop-kilo-code", version = "0.2.0" }
 acop-kimi-code = { path = "../acop-kimi-code", version = "0.2.0" }

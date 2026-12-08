@@ -91,12 +91,12 @@ otherwise":
 2. **verbatim** — file stores with no native fork shape. The artifact
    is copied (truncated to the fork point when `--at` is given) and
    every occurrence of the source session id is rewritten. claude,
-   codex, pi, kimi-code, cursor file chats, copilot and the generic
+   codex, pi, kimi-code, copilot and the generic
    document stores take this path. The agent sees a history
    byte-identical to the parent's own.
 3. **canonical** — the only cross-agent path, and the fallback where
-   bytes cannot be copied: container rows (cursor `store.db`,
-   kilo-code's sqlite store) project through `encode`, and the
+   bytes cannot be copied: container rows (kilo-code's sqlite store)
+   project through `encode`, and the
    projection report lists records the target format cannot carry.
    Read-only stores (kilo-code) are refused cleanly.
 

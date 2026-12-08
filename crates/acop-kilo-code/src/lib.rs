@@ -19,8 +19,8 @@
 //!   `step-start` | `step-finish` | `snapshot` | `patch` | `agent` |
 //!   `retry` | `compaction` | …).
 //!
-//! That schema family is shared with OpenCode and Cursor's bundled
-//! agent stores; the enumeration and decoding live in
+//! That schema family is shared with OpenAgent-compatible stores; the
+//! enumeration and decoding live in
 //! [`acop::generic::openagent`]. A database that lacks the
 //! `session`/`message`/`part` triple falls back to the shared schema
 //! probe in [`acop::generic`], which groups history-bearing rows into

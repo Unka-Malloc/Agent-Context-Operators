@@ -88,8 +88,8 @@ pub struct Decoded {
 
 /// One addressable session inside a store: a file for file-based
 /// stores, a `(path, key)` pair for container stores such as SQLite
-/// where one database holds many sessions (cursor `composerData:<id>`
-/// rows, copilot `ChatSessions`, …).
+/// where one database holds many sessions (copilot `ChatSessions`
+/// rows, openagent `session` rows, …).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionRef {
     /// The store's own session identifier.

@@ -46,7 +46,7 @@ the runtime adapter uses — one data authority, two consumers.
   its contract and executes its read plans read-only.
 - `crates/acop-cli` — the `acop` binary and the codec registry.
 - `crates/acop-<agent>` — one codec per agent (`acop-antigravity`,
-  `acop-claude`, `acop-codex`, `acop-copilot`, `acop-cursor`, `acop-dsh`,
+  `acop-claude`, `acop-codex`, `acop-copilot`, `acop-dsh`, `acop-grok`,
   `acop-hermes`, `acop-kilo-code`, `acop-kimi-code`, `acop-openclaw`,
   `acop-opencode`, `acop-pi`); depends on `acop` and the matching
   `a4aa-<agent>` store descriptor only.

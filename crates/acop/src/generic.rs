@@ -1664,10 +1664,7 @@ pub fn sqlite_row_may_hold_history(_table: &str, key: Option<&str>, text: &str) 
         || key.contains("conversation")
         || key.contains("session")
         || key.contains("history")
-        || key.contains("composer")
         || key.contains("aichat")
-        || key.starts_with("bubbleid:")
-        || key.starts_with("composerdata:")
         || looks_like_history_text(text)
 }
 
@@ -2659,8 +2656,8 @@ mod tests {
         // Row filter: conversation payloads pass, stray rows do not.
         assert!(sqlite_row_may_hold_history(
             "chat_sessions",
-            Some("composerData:abc"),
-            "key: composerData:abc"
+            Some("session:abc"),
+            "key: session:abc"
         ));
         assert!(sqlite_row_may_hold_history(
             "session_data",

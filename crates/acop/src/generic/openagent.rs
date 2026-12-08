@@ -1,7 +1,7 @@
 //! The OpenAgent-shaped store family (`session`/`message`/`part`
-//! tables) shared by OpenCode, Kilo Code and Cursor's bundled agent
-//! databases. One [`SessionRef`] per `session` row; decoding projects
-//! each `message.data` envelope through its `part` rows — the same
+//! tables) shared by OpenAgent-compatible agent databases. One
+//! [`SessionRef`] per `session` row; decoding projects each
+//! `message.data` envelope through its `part` rows — the same
 //! container semantics every codec reuses instead of reimplementing.
 
 use std::collections::HashMap;
