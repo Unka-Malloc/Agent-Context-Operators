@@ -54,6 +54,148 @@ fn seed_codex(home: &Path) -> PathBuf {
 }
 
 #[test]
+fn discovers_searches_and_exports_devin_and_factory_sessions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let dir = home.join(".local/share/devin/cli");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("sessions.db");
+    rusqlite::Connection::open(&path).unwrap().execute_batch(r#"
+        CREATE TABLE sessions(id TEXT PRIMARY KEY,working_directory,model,created_at,last_activity_at,title,main_chain_id,hidden);
+        CREATE INDEX idx_sessions_activity ON sessions(last_activity_at DESC);
+        CREATE TABLE message_nodes(session_id,node_id,parent_node_id,chat_message,created_at);
+        CREATE INDEX idx_message_nodes_session ON message_nodes(session_id,node_id);
+        INSERT INTO sessions VALUES ('db-session','/synthetic/test','invented',100,101,'DB title',5,0),
+            ('hidden-session',NULL,NULL,NULL,NULL,NULL,NULL,1);
+        INSERT INTO message_nodes VALUES ('db-session',5,NULL,'{"role":"user","content":"sample keyword"}',100);
+    "#).unwrap();
+    let dir = home.join(".factory/sessions/-synthetic-test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let transcript = dir.join("different-stem.jsonl");
+    std::fs::write(&transcript,concat!(
+        r#"{"type":"session_start","id":"file-session","title":"File title","cwd":"/synthetic/test"}"#,"\n",
+        r#"{"type":"message","message":{"role":"user","content":"sample keyword"}}"#,"\n",
+        r#"{"type":"message","message":{"role":"user","content":"invisible keyword","visibility":"hidden"}}"#,"\n",
+    )).unwrap();
+    let (ok, out, err) = acop(home, &["list", "--agent", "devin,factory", "--json"]);
+    assert!(ok, "{err}");
+    let rows: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert!(rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|s| s["decode_error"].is_null()));
+    let (ok, out, err) = acop(
+        home,
+        &["search", "keyword", "--agent", "devin,factory", "--json"],
+    );
+    assert!(ok, "{err}");
+    let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let hits = report["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 2);
+    assert!(!out.contains("invisible"));
+    for (agent, id, title) in [
+        ("devin", "db-session", "DB title"),
+        ("factory", "file-session", "File title"),
+    ] {
+        assert!(hits
+            .iter()
+            .any(|h| h["session_id"] == id && h["agent"] == agent));
+        let (ok, out, err) = acop(home, &["export", "--agent", agent, "--session", id]);
+        assert!(ok, "{err}");
+        let doc: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(doc["agent"], agent);
+        assert_eq!(doc["session_id"], id);
+        assert_eq!(doc["title"], title);
+    }
+    let (ok, _, err) = acop(
+        home,
+        &[
+            "edit",
+            "--agent",
+            "devin",
+            "--session",
+            "db-session",
+            "--redact",
+            "kind:user",
+        ],
+    );
+    assert!(!ok && err.contains("not line-addressed"), "{err}");
+    let saved: String = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row("SELECT chat_message FROM message_nodes", [], |r| r.get(0))
+        .unwrap();
+    assert!(saved.contains("sample keyword"));
+    let (ok, _, err) = acop(
+        home,
+        &[
+            "edit",
+            "--agent",
+            "factory",
+            "--session",
+            "file-session",
+            "--redact",
+            "kind:user",
+        ],
+    );
+    assert!(ok, "{err}");
+    let saved = std::fs::read_to_string(transcript).unwrap();
+    assert!(
+        saved.contains("<redacted>")
+            && saved.contains("invisible keyword")
+            && !saved.contains("sample keyword")
+    );
+}
+
+#[test]
+fn factory_import_and_credential_scrub_preserve_unselected_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let token = format!("ghp_{}", "A7".repeat(18));
+    let input = home.join("source.json");
+    let doc = serde_json::json!({"format":"acop-conversation/1","session_id":"old","title":"Sample import","cwd":"/synthetic/project",
+        "records":[{"ordinal":0,"body":{"kind":"assistant","text":format!("before {token} after")}}]});
+    std::fs::write(&input, doc.to_string()).unwrap();
+    let (ok, _, err) = acop(
+        home,
+        &[
+            "import",
+            "--agent",
+            "factory",
+            "--file",
+            input.to_str().unwrap(),
+        ],
+    );
+    assert!(ok, "{err}");
+    let path = std::fs::read_dir(home.join(".factory/sessions/-synthetic-project"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let id = path.file_stem().unwrap().to_str().unwrap();
+    assert_ne!(id, "old");
+    let (ok, _, err) = acop(
+        home,
+        &[
+            "edit",
+            "--agent",
+            "factory",
+            "--session",
+            id,
+            "--scrub",
+            "kind:assistant",
+        ],
+    );
+    assert!(ok, "{err}");
+    let saved = std::fs::read_to_string(path).unwrap();
+    assert!(!saved.contains(&token));
+    assert!(saved.contains("before <redacted> after"));
+    assert!(saved.contains("Sample import"));
+}
+
+#[test]
 fn end_to_end() {
     let home = tempfile::tempdir().unwrap();
     let rollout = seed_codex(home.path());

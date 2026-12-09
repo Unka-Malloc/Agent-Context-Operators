@@ -49,10 +49,18 @@ the runtime adapter uses — one data authority, two consumers.
   its contract and executes its read plans read-only.
 - `crates/acop-cli` — the `acop` binary and the codec registry.
 - `crates/acop-<agent>` — one codec per agent (`acop-antigravity`,
-  `acop-claude`, `acop-codex`, `acop-copilot`, `acop-cursor`, `acop-dsh`,
+  `acop-claude`, `acop-codex`, `acop-copilot`, `acop-cursor`,
+  `acop-devin` (read-only SQLite), `acop-dsh`, `acop-factory` (JSONL),
   `acop-hermes`, `acop-kilo-code`, `acop-kimi-code`, `acop-openclaw`,
   `acop-opencode`, `acop-pi`); depends on `acop` and the matching
   `a4aa-<agent>` store descriptor only.
+
+For a browse page, `acop_devin::list_session_summaries(path, Some(n))`
+reads the newest visible session headers without loading message nodes.
+`acop_devin::decode_session_bounded(path, id, Some(n))` reads a tail of
+at most `n` native nodes before content-block projection. Factory's
+`acop_factory::probe_session_header(path)` reads bounded windows at the
+two ends of the JSONL file; facts outside those windows remain unknown.
 
 ## Install
 

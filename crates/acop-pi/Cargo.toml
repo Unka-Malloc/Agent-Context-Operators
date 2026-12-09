@@ -1,7 +1,7 @@
 [package]
 name = "acop-pi"
 description = "acop codec: the `pi` (Pi coding agent) conversation store (`~/.pi/agent/sessions` JSONL transcripts, `PI_CODING_AGENT_SESSION_DIR` override) — decode, encode, redact and import-path knowledge."
-version = "0.2.0"
+version = "0.2.1"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
