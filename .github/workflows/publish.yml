@@ -9,15 +9,21 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Signed <crate>-v<version> tag on default branch"
+        description: "Signed <crate>-v<version> or acop-codecs-v<version> tag on default branch"
         required: true
         type: string
 
 permissions: {}
 
 concurrency:
-  group: "publish-${{ inputs.tag || github.ref_name }}"
+  group: "crates-io-${{ inputs.tag || github.ref_name }}"
   cancel-in-progress: false
+
+env:
+  # Only crates already configured for trusted publishing belong in this wave.
+  CODEC_WAVE_CRATES: >-
+    acop-antigravity acop-claude acop-codex acop-copilot acop-cursor acop-dsh
+    acop-hermes acop-kilo-code acop-kimi-code acop-openclaw acop-opencode acop-pi
 
 jobs:
   verify:
@@ -67,10 +73,29 @@ jobs:
         run: rustup component add rustfmt clippy
       - name: Verify
         run: ./scripts/verify.sh
-      - name: Package the tagged crate
+      - name: Package the tagged crate or codec wave
         env:
           CRATE: ${{ steps.resolve.outputs.crate }}
-        run: cargo package --locked -p "$CRATE"
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$CRATE" != acop-codecs ]]; then
+            cargo package --locked -p "$CRATE"
+            exit
+          fi
+
+          version="${TAG##*-v}"
+          metadata="$(cargo metadata --locked --no-deps --format-version 1)"
+          read -r -a codecs <<< "$CODEC_WAVE_CRATES"
+          # Devin and Factory are verified here but need a separate first publish.
+          for c in "${codecs[@]}" acop-devin acop-factory; do
+            actual="$(jq -er --arg c "$c" '.packages[] | select(.name == $c) | .version' <<< "$metadata")"
+            if [[ "$actual" != "$version" ]]; then
+              echo "::error::tag $TAG does not match workspace crate $c ($actual)"
+              exit 1
+            fi
+            cargo package --locked -p "$c"
+          done
 
   publish:
     needs: [verify]
@@ -120,11 +145,18 @@ jobs:
           test "$(git -C "$repo" rev-parse --verify "refs/tags/$TAG^{commit}")" = "$SHA"
           test "$CRATE" = "${TAG%-v*}"
           version="${TAG##*-v}"
-          actual="$(cargo metadata --no-deps --format-version 1 --manifest-path "$repo/Cargo.toml" | jq -er --arg c "$CRATE" '.packages[] | select(.name == $c) | .version')"
-          if [ "$actual" != "$version" ]; then
-            echo "::error::tag $TAG does not match workspace crate $CRATE ($actual)"
-            exit 1
+          crates=("$CRATE")
+          if [[ "$CRATE" == acop-codecs ]]; then
+            read -r -a crates <<< "$CODEC_WAVE_CRATES"
           fi
+          metadata="$(cargo metadata --no-deps --format-version 1 --manifest-path "$repo/Cargo.toml")"
+          for c in "${crates[@]}"; do
+            actual="$(jq -er --arg c "$c" '.packages[] | select(.name == $c) | .version' <<< "$metadata")"
+            if [[ "$actual" != "$version" ]]; then
+              echo "::error::tag $TAG does not match workspace crate $c ($actual)"
+              exit 1
+            fi
+          done
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: auth
       - name: Publish
@@ -134,4 +166,28 @@ jobs:
           CARGO_HOME: ${{ runner.temp }}/cargo-home
           RUSTUP_TOOLCHAIN: 1.95.0
           CRATE: ${{ needs.verify.outputs.crate }}
-        run: cargo publish --locked --no-verify --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" -p "$CRATE"
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$CRATE" != acop-codecs ]]; then
+            cargo publish --locked --no-verify --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" -p "$CRATE"
+            exit
+          fi
+
+          version="${TAG##*-v}"
+          read -r -a codecs <<< "$CODEC_WAVE_CRATES"
+          for c in "${codecs[@]}"; do
+            # An unavailable or invalid index is not evidence of absence.
+            published="$(curl -q -fsS "https://index.crates.io/ac/op/$c" | jq -s --arg version "$version" '
+              if length == 0 or any(.[]; (.vers | type) != "string") then
+                error("invalid crates.io index entry")
+              else
+                any(.[]; .vers == $version)
+              end
+            ')"
+            if [[ "$published" == true ]]; then
+              echo "$c $version is already published; skipping"
+              continue
+            fi
+            cargo publish --locked --no-verify --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" -p "$c"
+          done
