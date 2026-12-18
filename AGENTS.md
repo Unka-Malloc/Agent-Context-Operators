@@ -15,9 +15,9 @@ Every agent's conversation format gets its own codec crate under
 `crates/acop-<agent>`. A codec crate depends on `acop` core and on the
 matching `a4aa-<agent>` descriptor (store locations and transcript-usage
 specs — the card stays the single data authority; the `HistoryRoot`/
-`StoreKind`/`TranscriptUsage` types are `acop::store`'s own, re-exported
-through `a4aa::card`, so a projection is a field read, not a rewrite),
-and on nothing else.
+`StoreKind`/`TranscriptUsage` types are owned by `a4aa::artifact` and
+re-exported by `acop::store`, so a projection is a field read, not a
+rewrite), and on nothing else.
 Working on one codec must not require changes to a sibling codec.
 
 The canonical conversation model is a **superset** of every agent's
@@ -37,7 +37,8 @@ in this crate transmits conversation content anywhere.
 
 `scripts/verify.sh` — fmt + clippy + tests across the workspace.
 
-The `a4aa-<agent>` descriptors resolve from crates.io at the versions
-`Cargo.toml` declares; a fresh clone builds on its own. The root
-`[patch.crates-io]` entry points the cards' own `acop` requirement at
-`crates/acop`, so the graph carries a single `acop::store` vocabulary.
+The `a4aa`, `a4aa-<agent>` and `acop-usage-core` dependencies resolve
+from crates.io at the exact versions `Cargo.toml` declares; a fresh clone
+builds on its own. `acop` depends on `a4aa` (artifact vocabulary and
+bounded `ArtifactOps`), never the reverse; `a4aa` carries no dependency
+on `acop`.

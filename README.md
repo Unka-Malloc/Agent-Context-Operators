@@ -31,19 +31,27 @@ masks only credential-shaped spans (vendor API keys, Bearer/Basic tokens,
 JWTs, PEM private keys and lease descriptors), so the transcript remains
 auditable before offline archive or cross-environment migration.
 
-Hosts embedding `a4aa` get these operators for free — `a4aa::context`
-re-exports the whole `acop` API next to `a4aa::hooks`. ACOP owns the
-artifact vocabulary (`HistoryRoot`, `StoreKind`, `TranscriptUsage`,
-re-exported through `a4aa::card`); each `acop-<agent>` codec draws store
-locations and transcript-usage specs from the same `a4aa-<agent>` card
-the runtime adapter uses — one data authority, two consumers.
+A4AA owns the native artifact vocabulary (`a4aa::artifact`:
+`HistoryRoot`, `StoreKind`, `TranscriptUsage`, `ArtifactOps`,
+`ReadBounds`), and `acop::store` re-exports those same types; each
+`acop-<agent>` codec draws store locations and transcript-usage specs
+from the matching `a4aa-<agent>` card the runtime adapter uses — one
+data authority, two consumers. ACOP also layers bounded context
+operators over an already-authorized A4AA `ArtifactOps` snapshot
+(`acop::context`: `read_page`, `search`, `slice`, `tree`): visible
+bodies are scrubbed before matching or pagination, serialized JSON pages
+stay within the requested byte cap, canonical record indices survive
+kind filtering, and lineage rollups follow `acop-usage-core` coverage
+(`Included` children are not double-counted, `Additional` children are
+summed once, `Unknown` overlap withholds the total).
 
 ## Crate layout
 
 - `crates/acop` — canonical model, store discovery over the codec's
   declared `HistoryRoot`s, the `Codec` trait and capability matrix,
   selectors, search/edit/snapshot engines, the `acop-conversation/1`
-  document format.
+  document format, and the bounded `context` operators over an
+  authorized `a4aa::artifact::ArtifactOps` snapshot.
 - `crates/acop-usage-core` — pure schema planning and usage-record
   decoding for declared sqlite usage stores; `acop::store` re-exports
   its contract and executes its read plans read-only.

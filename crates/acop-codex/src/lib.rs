@@ -46,8 +46,8 @@ impl Codec for CodexCodec {
     }
 
     /// Store locations come from the `a4aa-codex` card — the descriptor
-    /// stays the single authority; `a4aa`'s history vocabulary is `acop`'s
-    /// own (`a4aa::card` re-exports `acop::store`), so the projection is
+    /// stays the single authority; the artifact vocabulary is A4AA's own
+    /// (`acop::store` re-exports `a4aa::artifact`), so the projection is
     /// the declaration itself.
     fn history(&self) -> Vec<acop::store::HistoryRoot> {
         a4aa_codex::card().history.to_vec()

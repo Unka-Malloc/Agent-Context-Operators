@@ -9,7 +9,8 @@ license = "Apache-2.0"
 repository = "https://github.com/Unka-Malloc/Agent-Context-Operators"
 
 [workspace.dependencies]
-acop = { path = "crates/acop", version = "0.2.1" }
+acop = { path = "crates/acop", version = "0.3.0" }
+a4aa = "0.6.0"
 acop-usage-core = { path = "crates/acop-usage-core", version = "0.1.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -18,8 +19,8 @@ regex = "1"
 uuid = { version = "1", features = ["v4"] }
 sha2 = "=0.10.9"
 
-# The registry `a4aa-<agent>` cards build on `acop` themselves; resolving
-# that requirement to this workspace's crate keeps one `acop::store`
-# vocabulary in the graph, so a card's history is the codec's own type.
+# `a4aa` resolves `acop-usage-core` from crates.io; point that requirement at
+# this workspace's crate so the graph carries one usage vocabulary, matching
+# the previous `[patch.crates-io] acop` unification.
 [patch.crates-io]
-acop = { path = "crates/acop" }
+acop-usage-core = { path = "crates/acop-usage-core" }

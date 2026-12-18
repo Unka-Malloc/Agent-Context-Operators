@@ -1,17 +1,19 @@
 //! ACOP — Agent Context Operators.
 //!
 //! Operators over agent conversation artifacts that already exist on disk:
-//! search, list, export, transform, import, edit and snapshot. The crate
-//! owns the canonical conversation model (a superset of every agent's
-//! native record vocabulary), store discovery over `a4aa`
-//! `AgentCard::history`, the [`Codec`] contract with its capability
-//! matrix, and the operator engines. Per-agent codecs live in
+//! search, list, export, transform, import, edit and snapshot, plus the
+//! bounded [`context`] operators over an authorized, size-pinned A4AA
+//! artifact snapshot. The crate owns the canonical conversation model (a
+//! superset of every agent's native record vocabulary), store discovery
+//! over the `a4aa` card's `history`, the [`Codec`] contract with its
+//! capability matrix, and the operator engines. Per-agent codecs live in
 //! `acop-<agent>` crates; the `acop` binary lives in `acop-cli`.
 //!
 //! Runtime hook evaluation and live-session injection are the Agent Hook
 //! Engine's domain and are deliberately absent here.
 
 pub mod codec;
+pub mod context;
 pub mod edit;
 pub mod error;
 pub mod generic;

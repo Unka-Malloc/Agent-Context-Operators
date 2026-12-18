@@ -1,12 +1,13 @@
 # Operators
 
-All operators resolve stores through the codec's `history()` — the
-`a4aa-<agent>` card's declared `HistoryRoot`s, projected into ACOP's
-vocabulary. Only roots the codec lists in `session_kinds` are treated as
-conversations; other declared roots (prompt history, memory, indexes)
-appear in `acop stores` but are never searched as sessions. Roots whose
-store kind ACOP cannot read (SQLite, opaque directories) are reported as
-unreadable, not silently skipped.
+All file operators resolve stores through the codec's `history()` — the
+`a4aa-<agent>` card's declared `HistoryRoot`s, re-exported from A4AA's
+artifact vocabulary (`acop::store` re-exports `a4aa::artifact`). Only
+roots the codec lists in `session_kinds` are treated as conversations;
+other declared roots (prompt history, memory, indexes) appear in
+`acop stores` but are never searched as sessions. Roots whose store kind
+ACOP cannot read (SQLite, opaque directories) are reported as unreadable,
+not silently skipped.
 
 `--session` accepts a path, an exact session id, or an unambiguous
 id/stem fragment; ambiguity fails with the candidate list.
@@ -201,3 +202,35 @@ Snapshots are local copies only; nothing is uploaded or deduplicated.
 `acop stores` inventories every declared history root per agent (kind,
 store kind, session flag, expanded path). `acop capabilities` prints each
 codec's per-kind matrix — the scoreboard for what a format can carry.
+
+## bounded context operators (`acop::context`)
+
+The library-level counterpart to the CLI operators, for hosts that already
+hold authority for one session window. Callers supply a pinned
+`ContextScope { session, revision }`, an A4AA `ArtifactOps` operator and
+an already-authorized `ArtifactSource`, plus `ReadBounds` (defaults:
+8 MiB snapshot, 256 KiB row, 2048 records). No store discovery, path
+lookup or file open happens here.
+
+- `read_page` reads one bounded A4AA `ArtifactPage`, verifies the identity
+  and bounds it returned, projects only visible bodies (user, assistant,
+  tool-call, tool-result) and scrubs every string before returning.
+- `search` matches a literal query (1–256 bytes) over scrubbed text and
+  paginates up to 50 hits under a serialized JSON byte cap
+  (1024–32768 bytes, default 16384). Continuation cursors bind scope,
+  revision, bounds, query, kinds and position; any drift is `StaleCursor`.
+- `slice` returns canonical records `[startIndex, endIndex)` (default
+  50, max span 200) with indices preserved before kind filtering. Oversized
+  single records fragment only at UTF-8 character boundaries, measuring
+  escaped JSON plus continuation metadata.
+- `tree` orders native lineage (`ParentEdge` evidence) iteratively,
+  deduplicates identical members, rejects cycles, missing parents,
+  conflicting duplicates and multiple roots, and pages 32 nodes at a time.
+  Coverage rollups follow `acop_usage_core::Coverage`: `Included` children
+  are already in the parent figure, `Additional` children are summed once,
+  `Unknown` overlap withholds the rollup; absent counters stay absent and
+  overflow becomes unknown rather than saturating.
+
+Errors carry stable generic codes (`context_unavailable`,
+`context_scope_denied`, `context_budget_exhausted`, `context_cursor_stale`,
+`context_query_invalid`, `context_unsupported`).
