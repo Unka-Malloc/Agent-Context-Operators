@@ -5,6 +5,8 @@ version = 4
 [[package]]
 name = "a4aa"
 version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a3651880de51fd9fcb9f7cd132ab1fddb129e610f89194da59675659a0733985"
 dependencies = [
  "acop-usage-core",
  "agent-client-protocol",
@@ -27,6 +29,8 @@ dependencies = [
 [[package]]
 name = "a4aa-antigravity"
 version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b7f9c1cb9563769cdb96892bedc9f3eb0bae78220d2cd8082312f884f475785e"
 dependencies = [
  "a4aa",
  "serde",
@@ -36,6 +40,8 @@ dependencies = [
 [[package]]
 name = "a4aa-claude"
 version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1aea0cbe65fc06f29c408ec8e62c9643425e8598ca52ae46e34778022ac96693"
 dependencies = [
  "a4aa",
  "serde",
@@ -46,6 +52,8 @@ dependencies = [
 [[package]]
 name = "a4aa-codex"
 version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "37f97bf571b972b471daf4a44b8977d5ea258d750d3a5ca99ede7005cf091158"
 dependencies = [
  "a4aa",
  "serde",
@@ -55,6 +63,8 @@ dependencies = [
 [[package]]
 name = "a4aa-copilot"
 version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0af063574d9f05ce32d16223087a6a4638cde4ec375446aa9342760f98ac8e1"
 dependencies = [
  "a4aa",
 ]
@@ -62,6 +72,8 @@ dependencies = [
 [[package]]
 name = "a4aa-cursor"
 version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e84b852cd61eea0e3b6ddc1e1a1cea82ca1c318492969fab807f399251959333"
 dependencies = [
  "a4aa",
 ]
@@ -69,6 +81,8 @@ dependencies = [
 [[package]]
 name = "a4aa-devin"
 version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40362312a292f62cb05ee4c5aa3180814b2dd06ddaf6b2e5fa8f4ae46f01c184"
 dependencies = [
  "a4aa",
 ]
@@ -76,6 +90,8 @@ dependencies = [
 [[package]]
 name = "a4aa-dsh"
 version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ed0cd1fe2c32db939535ecc593d77ab4b329cc1827971c63eebe96dd86edb9bb"
 dependencies = [
  "a4aa",
  "serde",
@@ -85,6 +101,8 @@ dependencies = [
 [[package]]
 name = "a4aa-factory"
 version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1447f5c9cafee642ba3ae757d82b5847bc0424020bdddccf64410de19f0e56cf"
 dependencies = [
  "a4aa",
 ]
@@ -92,6 +110,8 @@ dependencies = [
 [[package]]
 name = "a4aa-hermes"
 version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4f3794c254175fda17efe78ded8f89377fe4637d6751720d7bf2cd99a117315c"
 dependencies = [
  "a4aa",
  "serde",
@@ -101,6 +121,8 @@ dependencies = [
 [[package]]
 name = "a4aa-kilo-code"
 version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e8b299121aa230765e24ebe973cd33f75a8230fb03602c822caddfde546dab75"
 dependencies = [
  "a4aa",
  "serde",
@@ -112,6 +134,8 @@ dependencies = [
 [[package]]
 name = "a4aa-kimi-code"
 version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0d42678b41276ea8bbcd9cd811cd1fd096142bfe7f278f467d4c0473613e40e7"
 dependencies = [
  "a4aa",
 ]
@@ -119,6 +143,8 @@ dependencies = [
 [[package]]
 name = "a4aa-open-claw"
 version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dbf25bffc67db18542a916af3eba2acb35a40480e79423679611a5867eeac7cb"
 dependencies = [
  "a4aa",
  "serde",
@@ -129,6 +155,8 @@ dependencies = [
 [[package]]
 name = "a4aa-opencode"
 version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c5d4e0a0afdf84509026b4ad9fbb93c310488a40a10b545b85d8b3ae0bce4d82"
 dependencies = [
  "a4aa",
  "serde",
@@ -140,6 +168,8 @@ dependencies = [
 [[package]]
 name = "a4aa-pi"
 version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "42d0750ac54546cb3a277287411747f02f2320a84517a5b06dd1d55f241c885a"
 dependencies = [
  "a4aa",
  "serde",
