@@ -33,3 +33,4 @@ __pycache__/
 *.py[cod]
 .venv/
 .dart_tool/
+/.cargo/local.toml

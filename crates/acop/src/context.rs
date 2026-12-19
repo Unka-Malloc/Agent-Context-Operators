@@ -1179,6 +1179,7 @@ mod tests {
             config: &[],
             detection: &[],
             apps: &[],
+            sources: &[],
         },
         features: FeatureSurface {
             instructions: InstructionChannel::Compose,

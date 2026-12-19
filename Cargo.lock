@@ -29,6 +29,8 @@ name = "a4aa-antigravity"
 version = "0.6.0"
 dependencies = [
  "a4aa",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -36,6 +38,9 @@ name = "a4aa-claude"
 version = "0.6.0"
 dependencies = [
  "a4aa",
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]
@@ -43,6 +48,8 @@ name = "a4aa-codex"
 version = "0.6.0"
 dependencies = [
  "a4aa",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -71,6 +78,7 @@ name = "a4aa-dsh"
 version = "0.6.0"
 dependencies = [
  "a4aa",
+ "serde",
  "serde_json",
 ]
 
@@ -86,6 +94,8 @@ name = "a4aa-hermes"
 version = "0.6.0"
 dependencies = [
  "a4aa",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -93,6 +103,10 @@ name = "a4aa-kilo-code"
 version = "0.6.0"
 dependencies = [
  "a4aa",
+ "serde",
+ "serde_json",
+ "url",
+ "uuid",
 ]
 
 [[package]]
@@ -107,6 +121,9 @@ name = "a4aa-open-claw"
 version = "0.6.0"
 dependencies = [
  "a4aa",
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]
@@ -114,6 +131,10 @@ name = "a4aa-opencode"
 version = "0.6.0"
 dependencies = [
  "a4aa",
+ "serde",
+ "serde_json",
+ "url",
+ "uuid",
 ]
 
 [[package]]
@@ -121,6 +142,9 @@ name = "a4aa-pi"
 version = "0.6.0"
 dependencies = [
  "a4aa",
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]

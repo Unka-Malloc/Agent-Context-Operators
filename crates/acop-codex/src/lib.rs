@@ -541,3 +541,59 @@ fn output_text(payload: &Value) -> Value {
         None => Value::Null,
     }
 }
+
+/// Failure while reading the recorded thread identity from a Codex rollout file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RolloutIdentityError {
+    Unavailable,
+    Missing,
+}
+
+/// Read the authoritative native thread identity from the first `session_meta`
+/// record inside a Codex rollout `.jsonl` file without decoding the full transcript.
+pub fn rollout_record_identity(path: &Path) -> std::result::Result<String, RolloutIdentityError> {
+    use std::io::{BufRead, BufReader};
+    let file = std::fs::File::open(path).map_err(|_| RolloutIdentityError::Unavailable)?;
+    for line in BufReader::new(file).lines() {
+        let line = line.map_err(|_| RolloutIdentityError::Unavailable)?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let value: Value =
+            serde_json::from_str(&line).map_err(|_| RolloutIdentityError::Unavailable)?;
+        if value.get("type").and_then(Value::as_str) != Some("session_meta") {
+            continue;
+        }
+        return value
+            .pointer("/payload/id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|identity| !identity.is_empty())
+            .map(str::to_string)
+            .ok_or(RolloutIdentityError::Missing);
+    }
+    Err(RolloutIdentityError::Missing)
+}
+
+#[cfg(test)]
+mod rollout_identity_tests {
+    use super::*;
+
+    #[test]
+    fn reads_session_meta_identity_without_trusting_filename() {
+        let path = std::env::temp_dir().join(format!(
+            "acop-codex-rollout-id-{}.jsonl",
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"thread-real-42\"}}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            rollout_record_identity(&path),
+            Ok("thread-real-42".to_string())
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+}

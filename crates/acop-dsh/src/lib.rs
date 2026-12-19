@@ -29,7 +29,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 /// The one physical session-log generation this codec is written against.
-const FORMAT_VERSION: u64 = 4;
+pub const FORMAT_VERSION: u64 = 4;
 /// The suffix that marks a Zstandard-framed artifact.
 const COMPRESSED_SUFFIX: &str = ".zstd";
 /// Largest a single decoded row may be — the row reader streams so a log
@@ -390,6 +390,80 @@ fn next_row(reader: &mut impl BufRead) -> Result<Option<Value>> {
                 message: format!("a row is not valid JSON: {e}"),
             });
     }
+}
+
+/// Metadata declared in the opening `{"type":"session"}` row of a DSH session log.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionHeader {
+    /// Physical format generation declared by the artifact.
+    pub version: u64,
+    /// Durable session identity recorded in the header row.
+    pub id: String,
+    /// Fork-inherited event prefix length (`inheritedEventCount`).
+    pub inherited_event_count: u64,
+    /// Creation timestamp in milliseconds (`createdAt`), when present.
+    pub created_at_ms: Option<u64>,
+    /// Working directory (`cwd`), when present.
+    pub cwd: Option<String>,
+    /// Raw header JSON object.
+    pub raw: Value,
+}
+
+/// Read and validate only the opening session header row of a `.jsonl` or
+/// concatenated `.jsonl.zstd` DSH session artifact.
+pub fn read_session_header(path: &Path) -> Result<SessionHeader> {
+    let mut reader = decoded_reader(path)?;
+    let header_row = next_row(&mut reader)?.ok_or_else(|| Error::Decode {
+        path: path.to_path_buf(),
+        line: 0,
+        message: "the artifact carries no header row".into(),
+    })?;
+    if header_row.get("type").and_then(Value::as_str) != Some("session") {
+        return Err(Error::Decode {
+            path: path.to_path_buf(),
+            line: 0,
+            message: "the first row is not a session header".into(),
+        });
+    }
+    let version = header_row
+        .get("version")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| Error::Decode {
+            path: path.to_path_buf(),
+            line: 0,
+            message: "the header carries no format version".into(),
+        })?;
+    if version != FORMAT_VERSION {
+        return Err(Error::Decode {
+            path: path.to_path_buf(),
+            line: 0,
+            message: format!(
+                "session artifact declares format version {version}, which this codec does not read"
+            ),
+        });
+    }
+    let id = header_row
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_default();
+    let inherited_event_count = header_row
+        .get("inheritedEventCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let created_at_ms = header_row.get("createdAt").and_then(Value::as_u64);
+    let cwd = header_row
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    Ok(SessionHeader {
+        version,
+        id,
+        inherited_event_count,
+        created_at_ms,
+        cwd,
+        raw: header_row,
+    })
 }
 
 /// Header-only read for `session_id`: identity lives in the first row.
@@ -940,4 +1014,39 @@ fn redact_content_blocks(content: &mut Value, marker: &str) -> bool {
         }
     }
     touched
+}
+
+#[cfg(test)]
+mod header_tests {
+    use super::*;
+
+    #[test]
+    fn reads_plain_and_zstd_headers_and_refuses_wrong_generation() {
+        let dir = std::env::temp_dir().join(format!("acop-dsh-hdr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let plain = dir.join("session.jsonl");
+        let payload = "{\"type\":\"session\",\"version\":4,\"id\":\"sess-99\",\"inheritedEventCount\":3,\"createdAt\":1700000000123,\"cwd\":\"/work\"}\n";
+        std::fs::write(&plain, payload).unwrap();
+        let hdr = read_session_header(&plain).unwrap();
+        assert_eq!(hdr.version, FORMAT_VERSION);
+        assert_eq!(hdr.id, "sess-99");
+        assert_eq!(hdr.inherited_event_count, 3);
+        assert_eq!(hdr.created_at_ms, Some(1700000000123));
+        assert_eq!(hdr.cwd.as_deref(), Some("/work"));
+
+        let zstd_path = dir.join("session.v2.jsonl.zstd");
+        let compressed = zstd::stream::encode_all(payload.as_bytes(), 1).unwrap();
+        std::fs::write(&zstd_path, compressed).unwrap();
+        assert_eq!(read_session_header(&zstd_path).unwrap(), hdr);
+
+        let wrong = dir.join("session.v3.jsonl");
+        std::fs::write(
+            &wrong,
+            "{\"type\":\"session\",\"version\":99,\"id\":\"x\"}\n",
+        )
+        .unwrap();
+        assert!(read_session_header(&wrong).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -186,3 +186,50 @@ fn extension_of(path: &Path) -> String {
         .unwrap_or_default()
         .to_ascii_lowercase()
 }
+
+const MIN_CONVERSATION_ID_LEN: usize = 8;
+const MAX_CONVERSATION_ID_LEN: usize = 128;
+
+/// Whether `session_id` satisfies Antigravity's bounded conversation identifier syntax.
+pub fn valid_conversation_id(session_id: &str) -> bool {
+    let len = session_id.len();
+    (MIN_CONVERSATION_ID_LEN..=MAX_CONVERSATION_ID_LEN).contains(&len)
+        && session_id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
+}
+
+/// Resolve `<home>/.gemini/antigravity-cli/brain/<session_id>` only when
+/// `session_id` is a valid Antigravity conversation identifier.
+pub fn brain_conversation_dir(home: &Path, session_id: &str) -> Option<PathBuf> {
+    let trimmed = session_id.trim();
+    if !valid_conversation_id(trimmed) {
+        return None;
+    }
+    Some(
+        home.join(".gemini")
+            .join("antigravity-cli")
+            .join("brain")
+            .join(trimmed),
+    )
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+
+    #[test]
+    fn validates_conversation_id_and_brain_dir() {
+        assert!(valid_conversation_id(
+            "11111111-2222-3333-4444-555555555555"
+        ));
+        assert!(!valid_conversation_id("short"));
+        assert!(!valid_conversation_id("../escape-attempt"));
+        assert_eq!(
+            brain_conversation_dir(Path::new("/tmp/h"), "conv_12345678"),
+            Some(PathBuf::from(
+                "/tmp/h/.gemini/antigravity-cli/brain/conv_12345678"
+            ))
+        );
+    }
+}

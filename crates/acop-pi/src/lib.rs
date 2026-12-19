@@ -62,14 +62,21 @@ impl Codec for PiCodec {
         &CAPABILITIES
     }
 
-    /// `PI_CODING_AGENT_SESSION_DIR` relocates the whole session root.
+    /// `PI_CODING_AGENT_SESSION_DIR` (or `PI_CODING_AGENT_DIR/sessions`)
+    /// relocates the whole session root.
     fn expand_root(&self, root: &HistoryRoot, home: &Path) -> PathBuf {
         if root.kind == "pi-session-store" {
             if let Some(dir) = std::env::var("PI_CODING_AGENT_SESSION_DIR")
                 .ok()
                 .filter(|v| !v.trim().is_empty())
             {
-                return PathBuf::from(dir);
+                return PathBuf::from(dir.trim());
+            }
+            if let Some(dir) = std::env::var("PI_CODING_AGENT_DIR")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+            {
+                return PathBuf::from(dir.trim()).join("sessions");
             }
         }
         acop::util::expand_home(root.path, home)
@@ -653,4 +660,187 @@ fn session_header(path: &Path) -> Header {
         .filter(|v| v.get("type").and_then(|t| t.as_str()) == Some("session"))
         .and_then(|v| v.get("id").and_then(|i| i.as_str()).map(str::to_string));
     Header { id }
+}
+
+const MAX_SESSION_HEADER_BYTES: usize = 64 * 1024;
+
+/// Failure while locating an exact Pi session file from its opening header.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SessionPathError {
+    MissingId,
+    HeaderTooLarge,
+    Ambiguous,
+    NotFound,
+}
+
+/// Whether a single opening JSONL row is a Pi session header matching `expected_id`.
+pub fn session_header_has_id(line: &str, expected_id: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(line.trim_end_matches('\r'))
+        .ok()
+        .is_some_and(|header| {
+            header.get("type").and_then(serde_json::Value::as_str) == Some("session")
+                && header.get("id").and_then(serde_json::Value::as_str) == Some(expected_id)
+        })
+}
+
+/// Active Pi session directory roots in precedence order:
+/// `PI_CODING_AGENT_SESSION_DIR` -> `PI_CODING_AGENT_DIR/sessions` -> `~/.pi/agent/sessions`.
+pub fn session_roots() -> Vec<PathBuf> {
+    let session_dir = std::env::var("PI_CODING_AGENT_SESSION_DIR").ok();
+    let agent_dir = std::env::var("PI_CODING_AGENT_DIR").ok();
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    session_roots_from_sources(session_dir.as_deref(), agent_dir.as_deref(), home)
+}
+
+/// Pure helper resolving Pi session directory roots from explicit environment/home inputs.
+pub fn session_roots_from_sources(
+    session_dir: Option<&str>,
+    agent_dir: Option<&str>,
+    home: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    if let Some(dir) = session_dir {
+        let trimmed = dir.trim();
+        if !trimmed.is_empty() {
+            return vec![PathBuf::from(trimmed)];
+        }
+    }
+    if let Some(dir) = agent_dir {
+        let trimmed = dir.trim();
+        if !trimmed.is_empty() {
+            return vec![PathBuf::from(trimmed).join("sessions")];
+        }
+    }
+    if let Some(home) = home.filter(|path| !path.as_os_str().is_empty()) {
+        return vec![home.join(".pi").join("agent").join("sessions")];
+    }
+    Vec::new()
+}
+
+/// Resolve an exact Pi `.jsonl` transcript file by bounded header identity across configured roots.
+pub fn resolve_session_path(session_id: &str) -> std::result::Result<PathBuf, SessionPathError> {
+    resolve_session_path_in_roots(session_id, &session_roots())
+}
+
+/// Resolve an exact Pi `.jsonl` transcript file by bounded header identity across `roots`.
+/// Refuses stem/substring fallbacks and ambiguous duplicates.
+pub fn resolve_session_path_in_roots(
+    session_id: &str,
+    roots: &[PathBuf],
+) -> std::result::Result<PathBuf, SessionPathError> {
+    let trimmed = session_id.trim();
+    if trimmed.is_empty() {
+        return Err(SessionPathError::MissingId);
+    }
+    let mut matches = Vec::new();
+    for root in roots {
+        find_session_files(root, trimmed, &mut matches)?;
+        if matches.len() > 1 {
+            return Err(SessionPathError::Ambiguous);
+        }
+    }
+    matches.pop().ok_or(SessionPathError::NotFound)
+}
+
+fn find_session_files(
+    root: &Path,
+    session_id: &str,
+    matches: &mut Vec<PathBuf>,
+) -> std::result::Result<(), SessionPathError> {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        if matches.len() > 1 {
+            return Ok(());
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if !file_type.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
+                continue;
+            };
+            if !name.ends_with(".jsonl") {
+                continue;
+            }
+            if session_header_matches(&path, session_id)? {
+                matches.push(path);
+                if matches.len() > 1 {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn session_header_matches(
+    path: &Path,
+    session_id: &str,
+) -> std::result::Result<bool, SessionPathError> {
+    use std::io::Read;
+    let Ok(file) = File::open(path) else {
+        return Ok(false);
+    };
+    let mut bytes = Vec::with_capacity(4096);
+    let mut reader = BufReader::new(file).take((MAX_SESSION_HEADER_BYTES + 1) as u64);
+    if reader.read_until(b'\n', &mut bytes).is_err() {
+        return Ok(false);
+    }
+    if bytes.len() > MAX_SESSION_HEADER_BYTES {
+        return Err(SessionPathError::HeaderTooLarge);
+    }
+    if bytes.last() == Some(&b'\n') {
+        bytes.pop();
+        if bytes.last() == Some(&b'\r') {
+            bytes.pop();
+        }
+    }
+    let Ok(line) = std::str::from_utf8(&bytes) else {
+        return Ok(false);
+    };
+    Ok(session_header_has_id(line, session_id))
+}
+
+#[cfg(test)]
+mod path_resolution_tests {
+    use super::*;
+
+    #[test]
+    fn resolves_unique_header_and_rejects_ambiguous_or_missing() {
+        let dir = std::env::temp_dir().join(format!("acop-pi-path-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let first = dir.join("sub/2026_abc-123.jsonl");
+        std::fs::write(&first, "{\"type\":\"session\",\"id\":\"abc-123\"}\n").unwrap();
+        assert_eq!(
+            resolve_session_path_in_roots("abc-123", std::slice::from_ref(&dir)),
+            Ok(first)
+        );
+        assert_eq!(
+            resolve_session_path_in_roots("missing", std::slice::from_ref(&dir)),
+            Err(SessionPathError::NotFound)
+        );
+        std::fs::write(
+            dir.join("dup.jsonl"),
+            "{\"type\":\"session\",\"id\":\"abc-123\"}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_session_path_in_roots("abc-123", std::slice::from_ref(&dir)),
+            Err(SessionPathError::Ambiguous)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
