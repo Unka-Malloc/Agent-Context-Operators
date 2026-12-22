@@ -53,6 +53,10 @@ impl Codec for CodexCodec {
         a4aa_codex::card().history.to_vec()
     }
 
+    fn expand_root(&self, root: &acop::HistoryRoot, home: &Path) -> PathBuf {
+        acop::util::expand_agent_home(root.path, home, "{home}/.codex", "CODEX_HOME")
+    }
+
     fn transcript_usage(&self) -> Option<acop::TranscriptUsage> {
         a4aa_codex::card().usage.transcript
     }

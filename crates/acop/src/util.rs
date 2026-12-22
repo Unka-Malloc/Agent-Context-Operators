@@ -39,6 +39,20 @@ pub fn expand_home(template: &str, home: &Path) -> PathBuf {
     }
 }
 
+/// A caller supplying a different account home must not inherit the
+/// current user's agent relocation. Keep the suffix from the store card.
+pub fn expand_agent_home(template: &str, home: &Path, prefix: &str, variable: &str) -> PathBuf {
+    if std::env::home_dir().as_deref() == Some(home) {
+        if let (Ok(suffix), Some(root)) = (
+            Path::new(template).strip_prefix(prefix),
+            std::env::var_os(variable).filter(|value| !value.is_empty()),
+        ) {
+            return PathBuf::from(root).join(suffix);
+        }
+    }
+    expand_home(template, home)
+}
+
 /// RFC 3339 UTC timestamp for the current moment, without pulling a date
 /// library: seconds since epoch → civil date via Howard Hinnant's
 /// algorithm, formatted with millisecond precision dropped.

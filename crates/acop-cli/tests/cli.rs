@@ -6,9 +6,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn acop(home: &Path, args: &[&str]) -> (bool, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_acop"))
-        .args(args)
-        .env("HOME", home)
+    run(
+        isolated(home, Command::new(env!("CARGO_BIN_EXE_acop"))),
+        args,
+    )
+}
+
+fn isolated(home: &Path, mut cmd: Command) -> Command {
+    cmd.env("HOME", home)
         .env("USERPROFILE", home)
         .env("APPDATA", home.join("AppData/Roaming"))
         .env("LOCALAPPDATA", home.join("AppData/Local"))
@@ -17,16 +22,111 @@ fn acop(home: &Path, args: &[&str]) -> (bool, String, String) {
         // Host exports relocate agent stores; a test home must stay
         // self-contained or a scan escapes into the developer's data.
         .env_remove("DSH_HOME")
+        .env_remove("CODEX_HOME")
+        .env_remove("CLAUDE_CONFIG_DIR")
         .env_remove("COPILOT_HOME")
         .env_remove("KIMI_CODE_HOME")
-        .env_remove("PI_CODING_AGENT_SESSION_DIR")
-        .output()
-        .expect("acop runs");
+        .env_remove("PI_CODING_AGENT_DIR")
+        .env_remove("PI_CODING_AGENT_SESSION_DIR");
+    cmd
+}
+
+fn run(mut cmd: Command, args: &[&str]) -> (bool, String, String) {
+    let out = cmd.args(args).output().expect("acop runs");
     (
         out.status.success(),
         String::from_utf8_lossy(&out.stdout).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
     )
+}
+
+#[test]
+fn synthetic_home_excludes_host_pi_from_list_and_snapshot() {
+    let home = tempfile::tempdir().unwrap();
+    let host = tempfile::tempdir().unwrap();
+    for (agent, id) in [
+        (host.path().to_owned(), "host-sentinel"),
+        (home.path().join(".pi/agent"), "local-session"),
+    ] {
+        let dir = agent.join("sessions");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(format!("{id}.jsonl")),
+            serde_json::json!({"type":"session","id":id,"cwd":"/synthetic"}).to_string(),
+        )
+        .unwrap();
+    }
+    let invoke = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_acop"));
+        cmd.env("PI_CODING_AGENT_DIR", host.path());
+        let (ok, out, err) = run(isolated(home.path(), cmd), args);
+        assert!(ok, "{err}");
+        out
+    };
+    let out = invoke(&["list", "--all", "--json"]);
+    assert!(
+        out.contains("local-session") && !out.contains("host-sentinel"),
+        "{out}"
+    );
+    invoke(&["snapshot", "create", "--all"]);
+    let snapshots = acop::snapshot::list(home.path()).unwrap();
+    assert_eq!(snapshots.len(), 1);
+    let entries = &snapshots[0].entries;
+    assert_eq!(entries.len(), 1);
+    assert!(entries[0].source.starts_with(home.path()));
+    assert!(entries[0].source.ends_with("local-session.jsonl"));
+}
+
+#[test]
+fn relocated_accounts_scan_archive_and_import_without_touching_defaults() {
+    let default = tempfile::tempdir().unwrap();
+    let selected = tempfile::tempdir().unwrap();
+    let original = seed_codex(default.path());
+    let active = seed_codex(selected.path());
+    let claude = default.path().join(".claude/projects/demo");
+    std::fs::create_dir_all(&claude).unwrap();
+    std::fs::write(claude.join("other.jsonl"), "{}").unwrap();
+    let invoke = |args: &[&str]| {
+        let mut cmd = isolated(default.path(), Command::new(env!("CARGO_BIN_EXE_acop")));
+        cmd.env("CODEX_HOME", selected.path().join(".codex"))
+            .env("CLAUDE_CONFIG_DIR", selected.path().join(".claude"));
+        let (ok, out, err) = run(cmd, args);
+        assert!(ok, "{err}");
+        out
+    };
+    let exported = selected.path().join("export.json");
+    let file = exported.to_str().unwrap();
+    invoke(&[
+        "export",
+        "--agent",
+        "codex",
+        "--session",
+        "abcdefab",
+        "-o",
+        file,
+    ]);
+    invoke(&["archive", "--agent", "codex", "--session", "abcdefab"]);
+    let archived = selected
+        .path()
+        .join(".codex/archived_sessions")
+        .join(active.file_name().unwrap());
+    assert!(archived.exists() && !active.exists() && original.exists());
+    for agent in ["claude", "codex"] {
+        invoke(&["import", "--agent", agent, "--file", file]);
+    }
+    let listing = invoke(&["list", "--agent", "codex,claude", "--json"]);
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&listing).unwrap();
+    assert_eq!(rows.len(), 3, "{listing}");
+    assert!(rows
+        .iter()
+        .all(|row| Path::new(row["path"].as_str().unwrap()).starts_with(selected.path())));
+    assert!(listing.contains("abcdefab") && !listing.contains("other.jsonl"));
+    assert!(selected.path().join(".claude/projects/-tmp-demo").exists());
+    assert!(!default.path().join(".claude/projects/-tmp-demo").exists());
+    assert_eq!(
+        acop::store::collect_files(&default.path().join(".codex")).unwrap(),
+        [original]
+    );
 }
 
 /// One synthetic codex rollout under the store layout.
