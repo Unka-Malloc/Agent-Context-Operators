@@ -62,6 +62,10 @@ impl Codec for ClaudeCodec {
         a4aa_claude::card().history.to_vec()
     }
 
+    fn expand_root(&self, root: &acop::HistoryRoot, home: &Path) -> PathBuf {
+        acop::util::expand_agent_home(root.path, home, "{home}/.claude", "CLAUDE_CONFIG_DIR")
+    }
+
     fn transcript_usage(&self) -> Option<acop::TranscriptUsage> {
         a4aa_claude::card().usage.transcript
     }
