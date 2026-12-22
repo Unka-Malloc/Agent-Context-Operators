@@ -1,3 +1,4 @@
+use acop::codec::SessionRef;
 use acop::model::{Body, Conversation, Record, RecordKind};
 use acop::store::{HistoryRoot, StoreKind};
 
@@ -438,6 +439,84 @@ fn index_rows_point_at_session_state_event_logs() {
     let decoded = acop_copilot::codec().decode_session(&sessions[0]).unwrap();
     assert_eq!(decoded.conversation.session_id, "copilot-1");
     assert_eq!(decoded.conversation.records.len(), 7);
+}
+
+#[test]
+fn index_rows_reject_parent_components() {
+    let dir = tempfile::tempdir().unwrap();
+    let rogue = "../outside";
+    std::fs::create_dir_all(dir.path().join("session-state")).unwrap();
+    let outside = dir.path().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(
+        outside.join("events.jsonl"),
+        r#"{"type":"session.start","data":{"sessionId":"outside"}}"#,
+    )
+    .unwrap();
+
+    let db = dir.path().join("session-store.db");
+    {
+        let connection = rusqlite::Connection::open(&db).unwrap();
+        connection
+            .execute("CREATE TABLE sessions (id TEXT NOT NULL)", [])
+            .unwrap();
+        connection
+            .execute("INSERT INTO sessions (id) VALUES (?1)", [rogue])
+            .unwrap();
+    }
+
+    let sessions = acop_copilot::codec()
+        .enumerate(&sqlite_root(), &db)
+        .unwrap();
+    assert!(sessions.is_empty());
+    let reference = SessionRef {
+        id: rogue.to_string(),
+        path: db,
+        key: Some(format!("sessions:{rogue}")),
+        parent: None,
+    };
+    assert!(acop_copilot::codec().decode_session(&reference).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn index_rows_reject_event_log_symlinks_outside_session_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = "123e4567-e89b-42d3-a456-426614174001";
+    let outside = dir.path().join("outside-events");
+    std::fs::create_dir_all(&outside).unwrap();
+    let outside_events = outside.join("events.jsonl");
+    std::fs::write(
+        &outside_events,
+        r#"{"type":"session.start","data":{"sessionId":"outside"}}"#,
+    )
+    .unwrap();
+    let session_dir = dir.path().join("session-state").join(id);
+    std::fs::create_dir_all(&session_dir).unwrap();
+    std::os::unix::fs::symlink(&outside_events, session_dir.join("events.jsonl")).unwrap();
+
+    let db = dir.path().join("session-store.db");
+    {
+        let connection = rusqlite::Connection::open(&db).unwrap();
+        connection
+            .execute("CREATE TABLE sessions (id TEXT NOT NULL)", [])
+            .unwrap();
+        connection
+            .execute("INSERT INTO sessions (id) VALUES (?1)", [id])
+            .unwrap();
+    }
+
+    let sessions = acop_copilot::codec()
+        .enumerate(&sqlite_root(), &db)
+        .unwrap();
+    assert!(sessions.is_empty());
+    let reference = SessionRef {
+        id: id.to_string(),
+        path: db,
+        key: Some(format!("sessions:{id}")),
+        parent: None,
+    };
+    assert!(acop_copilot::codec().decode_session(&reference).is_err());
 }
 
 #[test]

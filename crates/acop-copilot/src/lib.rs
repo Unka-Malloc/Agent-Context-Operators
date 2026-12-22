@@ -245,17 +245,12 @@ impl Codec for CopilotCodec {
             }
             Some(key) if key.starts_with(SESSION_INDEX_KEY_PREFIX) => {
                 let id = &key[SESSION_INDEX_KEY_PREFIX.len()..];
-                let events = session
-                    .path
-                    .parent()
-                    .map(|base| base.join("session-state").join(id).join("events.jsonl"))
-                    .filter(|events| events.is_file())
-                    .ok_or_else(|| {
-                        Error::Usage(format!(
-                            "{}: session `{id}` has no locally resumable event log",
-                            session.path.display()
-                        ))
-                    })?;
+                let events = session_index_event_log(&session.path, id).ok_or_else(|| {
+                    Error::Usage(format!(
+                        "{}: session `{id}` has no locally resumable event log",
+                        session.path.display()
+                    ))
+                })?;
                 self.decode(&events)
             }
             Some(key) => match file_extension(&session.path).as_str() {
@@ -1118,6 +1113,24 @@ fn table_exists(connection: &rusqlite::Connection, table: &str) -> bool {
         .is_ok()
 }
 
+// The index can name imported sessions as well as native UUIDs. Each id
+// must still select a single, unlinked directory beside the database.
+fn session_index_event_log(database: &Path, id: &str) -> Option<PathBuf> {
+    if matches!(id, "" | "." | "..") || id.contains(['/', '\\', ':', '\0']) {
+        return None;
+    }
+    let root = database.parent()?.join("session-state");
+    let session = root.join(id);
+    let log = session.join("events.jsonl");
+    if !root.symlink_metadata().ok()?.is_dir()
+        || !session.symlink_metadata().ok()?.is_dir()
+        || !log.symlink_metadata().ok()?.is_file()
+    {
+        return None;
+    }
+    Some(log)
+}
+
 /// Enumerate the session-bearing rows one database holds. Two recognized
 /// layouts:
 ///
@@ -1170,13 +1183,7 @@ fn enumerate_sqlite(path: &Path, include_index_rows: bool) -> Result<Vec<Session
         let mut sessions = Vec::new();
         for row in rows {
             let Ok(id) = row else { continue };
-            let Some(base) = path.parent() else { continue };
-            if !base
-                .join("session-state")
-                .join(&id)
-                .join("events.jsonl")
-                .is_file()
-            {
+            if session_index_event_log(path, &id).is_none() {
                 continue;
             }
             sessions.push(SessionRef {
